@@ -40,6 +40,13 @@ input[type=color]{width:56px;height:40px;border:0;background:none;padding:0}
 .sw{display:flex;justify-content:space-between;align-items:center;margin-top:10px}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .chips button{flex:0 0 auto;padding:6px 10px;background:#262b36;color:var(--txt);font-weight:500}
+.seg{display:flex;background:#0f1218;border:1px solid var(--line);border-radius:10px;padding:3px;gap:3px}
+.seg button{flex:1;background:none;color:var(--mut);font-weight:500;padding:9px 4px;font-size:.92em}
+.seg button.on{background:#262b36;color:var(--txt)}
+.ck{display:grid;grid-template-columns:1fr 1fr;gap:4px 12px;margin-top:6px}
+.ck label{display:flex;align-items:center;gap:8px;margin:4px 0}
+.ck i{width:10px;height:10px;border-radius:50%;display:inline-block}
+select{font:inherit;padding:8px;border-radius:10px;border:1px solid var(--line);background:#0f1218;color:var(--txt)}
 .ok{color:var(--ok)}.warn{color:var(--warn)}
 small,.mut{color:var(--mut)}
 a{color:var(--acc)}
@@ -91,10 +98,25 @@ canvas{width:100%;display:block;image-rendering:auto}
   </section>
 
   <section class="card">
+    <h2>Ce qui s'affiche</h2>
+    <div class="seg" id="modes"><button data-m="0">Défilement</button><button data-m="1">Heure fixe</button><button data-m="2">Heure + infos</button></div>
+    <p class="mut" id="modetx" style="margin:8px 0 0;font-size:.9em"></p>
+    <div class="sw" id="everyrow"><span>Faire défiler les infos</span><select id="every"><option value="1">chaque minute</option><option value="2">toutes les 2 min</option><option value="5">toutes les 5 min</option><option value="10">toutes les 10 min</option><option value="15">toutes les 15 min</option><option value="30">toutes les 30 min</option><option value="60">toutes les heures</option></select></div>
+    <div id="inforow">
+      <label style="margin-top:12px">Infos à afficher</label>
+      <div class="ck" id="infos"></div>
+      <div class="sw"><span>Une couleur par info</span><input type="checkbox" id="multi"></div>
+      <label>Port pour la marée</label>
+      <div class="row" style="margin-top:0"><input type="text" id="port" placeholder="Ex. : Saint-Malo"><button class="sec" id="savePort" style="flex:0 0 auto">OK</button></div>
+      <small id="tidetx"></small>
+    </div>
+    <div class="row"><button class="sec" id="preview">Voir les infos sur l'aperçu</button></div>
+  </section>
+  <section class="card">
     <h2>Affichage</h2>
     <label>Luminosité</label><input type="range" id="bri" min="2" max="180">
     <label>Vitesse de défilement</label><input type="range" id="spd" min="10" max="90">
-    <div class="sw"><span>Couleur du texte</span><input type="color" id="color"></div>
+    <div class="sw"><span>Couleur des messages</span><input type="color" id="color"></div>
     <div class="sw"><span>Arc-en-ciel</span><input type="checkbox" id="rbow"></div>
     <div class="sw"><span>Heure sur 24 h</span><input type="checkbox" id="h24"></div>
   </section>
@@ -131,6 +153,7 @@ canvas{width:100%;display:block;image-rendering:auto}
 
 <script>
 const $ = id => document.getElementById(id);
+const PAL = {C_USER:null, C_CYAN:'#38bdf8', C_AMBER:'#fbbf24', C_PINK:'#f472b6', C_MOON:'#fde68a', C_SEA:'#60a5fa', C_GREY:'#94a3b8', C_WHITE:'#eef1f6'};
 let info = null, busy = false, demo = false;
 const FONT_HEX = '000000000000005f00000007000700147f147f14242a7f2a12231308646236495522500005030000001c2241000041221c0014083e081408083e080800503000000808080808006060000020100804023e5149453e00427f400042615149462141454b311814127f1027454545393c4a49493001710905033649494936064949291e003636000000563600000814224100141414141400412214080201510906324979413e7e1111117e7f494949363e414141227f4141221c7f494949417f090909013e4149497a7f0808087f00417f41002040413f017f081422417f404040407f020c027f7f0408107f3e4141413e7f090909063e4151215e7f09192946464949493101017f01013f4040403f1f2040201f7f2018207f631408146307087008076151494543';
 
@@ -148,7 +171,9 @@ const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','
 
 function render(d){
   info = d;
-  Object.assign(sim, {bri:d.bri, spd:d.spd, color:d.color, rbow:d.rbow, h24:d.h24, temp:d.temp, wcode:d.wcode, city:d.city, messages:d.messages});
+  Object.assign(sim, {bri:d.bri, spd:d.spd, color:d.color, rbow:d.rbow, h24:d.h24, temp:d.temp, wcode:d.wcode, city:d.city, messages:d.messages,
+    mode:d.mode ?? sim.mode, info:d.info ?? sim.info, every:d.every ?? sim.every, multi:d.multi ?? sim.multi, port:d.port || sim.port,
+    ty:d.ty || null, tt:d.tt || null, pm:d.pm || null, bm:d.bm || null, coef:d.coef || 0});
   if (!$('msg').value.trim()) lastDraft = null;
   $('dot').classList.toggle('on', !demo); $('conn').textContent = demo ? 'démo' : 'connecté';
   $('clock').textContent = d.clock;
@@ -160,7 +185,11 @@ function render(d){
     $('bri').value = d.bri; $('spd').value = 100 - d.spd; $('color').value = d.color;
     $('rbow').checked = d.rbow; $('h24').checked = d.h24;
     if (document.activeElement !== $('city')) $('city').value = d.city;
+    if (document.activeElement !== $('port')) $('port').value = sim.port;
+    showDisplay();
   }
+  $('tidetx').textContent = sim.pm || sim.bm ? `Prochaine pleine mer ${sim.pm || '?'}${sim.coef ? ' (coef. ' + sim.coef + ')' : ''}, basse mer ${sim.bm || '?'} à ${sim.port}. Hauteurs estimées, ne pas utiliser pour naviguer.`
+                                              : (d.tideErr ? 'Marée : ' + d.tideErr : 'Marée : en cours de chargement…');
   showUpdate();
   $('addr').textContent = `${d.name} · http://${d.host} · http://${d.ip}`;
 }
@@ -168,7 +197,8 @@ function render(d){
 function demoInfo(){
   return { name:'pixbleep-demo', host:'pixbleep-demo.local', ip:'192.168.1.42', version:'démo', build:0,
     clock:clockStr(), city:sim.city, temp:sim.temp, wcode:sim.wcode, bri:sim.bri, spd:sim.spd, rbow:sim.rbow,
-    h24:sim.h24, color:sim.color, messages:sim.messages.slice(), update:{checked:true, available:false, latest:'', error:''} };
+    h24:sim.h24, color:sim.color, messages:sim.messages.slice(), mode:sim.mode, info:sim.info, every:sim.every, multi:sim.multi,
+    port:sim.port, ty:[9,4], tt:[11,6], pm:'14:32', bm:'20:51', coef:78, update:{checked:true, available:false, latest:'', error:''} };
 }
 function enterDemo(){
   demo = true; $('demo').style.display = 'block'; $('conn').textContent = 'démo';
@@ -181,7 +211,9 @@ function demoPost(url, d){
   else if (url === '/api/settings') {
     for (const k of ['bri','spd']) if (k in d) sim[k] = +d[k];
     for (const k of ['rbow','h24']) if (k in d) sim[k] = d[k] == 1;
-    if (d.color) sim.color = d.color; if (d.city) sim.city = d.city;
+    if (d.color) sim.color = d.color; if (d.city) sim.city = d.city; if (d.port) sim.port = d.port;
+    for (const k of ['mode','info','every']) if (k in d) sim[k] = +d[k];
+    if ('multi' in d) sim.multi = d.multi == 1;
   }
   if (sim.messages.length > 16) sim.messages.shift();
   lastDraft = null; busy = false;
@@ -199,7 +231,7 @@ async function refresh(){
 
 $('send').onclick = async () => {
   const t = $('msg').value.trim(); if (!t) return;
-  await post('/api/message', {t}); $('msg').value=''; toast('Message envoyé'); refresh();
+  await post('/api/message', {t}); $('msg').value=''; startSimInfo(); toast('Message envoyé'); refresh();
 };
 $('msg').addEventListener('keydown', e => { if (e.key==='Enter' && !e.shiftKey){ e.preventDefault(); $('send').click(); } });
 $('list').onclick = async e => { const i = e.target.dataset.i; if (i===undefined) return; await post('/api/message/delete',{i}); refresh(); };
@@ -211,7 +243,8 @@ $('clear').onclick = async () => { if (!confirm('Effacer tous les messages ?')) 
 
 let deb;
 function setting(k, v){
-  if (k==='bri'||k==='spd') sim[k] = +v; else if (k==='rbow'||k==='h24') sim[k] = v == 1; else sim[k] = v;
+  if (['bri','spd','mode','info','every'].includes(k)) sim[k] = +v; else if (['rbow','h24','multi'].includes(k)) sim[k] = v == 1; else sim[k] = v;
+  if (['mode','info','multi'].includes(k)) { showDisplay(); startSimInfo(); }
   if (k==='h24') lastDraft = null;
   busy = true; clearTimeout(deb); deb = setTimeout(async()=>{ await post('/api/settings', {[k]:v}); busy=false; }, 250); }
 $('bri').oninput   = e => setting('bri', e.target.value);
@@ -219,6 +252,27 @@ $('spd').oninput   = e => setting('spd', 100 - e.target.value);
 $('color').oninput = e => setting('color', e.target.value);
 $('rbow').onchange = e => setting('rbow', e.target.checked ? 1 : 0);
 $('h24').onchange  = e => setting('h24', e.target.checked ? 1 : 0);
+// ---- Ce qui s'affiche ----
+const INFOS = [[1,'Date','C_PINK'],[2,'Météo actuelle','C_WHITE'],[4,'Température d\'hier','C_GREY'],[8,'Température de demain','C_AMBER'],[16,'Lune (%)','C_MOON'],[32,'Marée (PM, BM, coef.)','C_SEA']];
+$('infos').innerHTML = INFOS.map(([b,t,c]) => `<label><input type="checkbox" data-b="${b}"><i style="background:${PAL[c]}"></i>${t}</label>`).join('');
+$('infos').onchange = () => { let m = 0; $('infos').querySelectorAll('input').forEach(x => { if (x.checked) m |= +x.dataset.b; }); setting('info', m); };
+$('modes').onclick = e => { const m = e.target.dataset.m; if (m !== undefined) setting('mode', m); };
+$('every').onchange = e => setting('every', e.target.value);
+$('multi').onchange = e => setting('multi', e.target.checked ? 1 : 0);
+$('preview').onclick = () => startSimInfo(true);
+$('savePort').onclick = async () => { await post('/api/settings', {port:$('port').value}); toast('Port enregistré, marée dans un instant'); setTimeout(refresh, 8000); };
+const MODETX = ['Tout défile en continu : heure, infos cochées et messages.',
+  'L\'heure reste fixe (heures en cyan, minutes en jaune, secondes sur la ligne du bas). Les messages passent quand vous en envoyez un.',
+  'L\'heure reste fixe, puis les infos cochées et vos messages défilent une fois.'];
+function showDisplay(){
+  $('modes').querySelectorAll('button').forEach(b => b.classList.toggle('on', +b.dataset.m === sim.mode));
+  $('modetx').textContent = MODETX[sim.mode] || '';
+  $('everyrow').style.display = sim.mode === 2 ? '' : 'none';
+  $('inforow').style.display = sim.mode === 1 ? 'none' : '';
+  $('preview').parentNode.style.display = sim.mode === 1 ? 'none' : '';
+  $('every').value = sim.every; $('multi').checked = sim.multi;
+  $('infos').querySelectorAll('input').forEach(x => x.checked = !!(sim.info & +x.dataset.b));
+}
 $('saveCity').onclick = async () => { await post('/api/settings', {city:$('city').value}); toast('Ville enregistrée, météo dans un instant'); setTimeout(refresh, 4000); };
 
 // ---------------------------------------------------------------------------
@@ -323,44 +377,79 @@ function glyph(ch){
   let c = ch.charCodeAt(0); if (!(c >= 32 && c <= 90)) c = 32;
   return FONT.slice((c-32)*5, (c-32)*5+5);
 }
-const blank = (a,n) => { while(n-- > 0) a.push(0); };
-const text  = (a,t) => { for (const ch of t) { a.push(...glyph(ch)); a.push(0); } };
+let curC = 'C_USER';
+const blank = (a,n) => { while(n-- > 0) { a.push(0); a.c.push(curC); } };
+const push  = (a,v) => { for (const x of v) { a.push(x); a.c.push(curC); } };
+const text  = (a,t) => { for (const ch of t) { push(a, glyph(ch)); blank(a,1); } };
+function moonPhase(){ const p = ((Date.now()/1000 - 947182440)/86400/29.530588853) % 1; return p < 0 ? p + 1 : p; }
+const moonPct = () => Math.round(50*(1-Math.cos(2*Math.PI*moonPhase())));
+function moonIcon(){
+  const p = moonPhase(), k = Math.cos(2*Math.PI*p), pct = moonPct(), out = [];
+  for (let x = -3; x <= 3; x++) { let bits = 0;
+    for (let y = -3; y <= 3; y++) { const d2 = x*x + y*y; if (d2 > 10.5) continue;
+      const w = Math.sqrt(Math.max(0, 10.5 - y*y)), xx = p < 0.5 ? x : -x;
+      if (xx + 0.5 > k*w || (pct < 6 && d2 > 6.5)) bits |= 1 << (y+3); }
+    out.push(bits); }
+  out.push(0); return out;
+}
+function pushInfos(a){
+  const i = sim.info, deg = (x,n) => `${Math.round(x)}/${Math.round(n)}°`;
+  if (i & 1) { curC='C_PINK'; text(a, dateStr()); blank(a,4); }
+  if ((i & 2) && sim.temp != null) { curC='C_WHITE'; const ic = ICONS[iconFor(sim.wcode)]; if (ic) { push(a, ic); blank(a,1); } text(a, `${Math.round(sim.temp)}°C`); blank(a,4); }
+  if ((i & 4) && sim.ty) { curC='C_GREY'; text(a, 'HIER ' + deg(...sim.ty)); blank(a,4); }
+  if ((i & 8) && sim.tt) { curC='C_AMBER'; text(a, 'DEMAIN ' + deg(...sim.tt)); blank(a,4); }
+  if (i & 16) { curC='C_MOON'; push(a, moonIcon()); text(a, moonPct() + '%'); blank(a,4); }
+  if ((i & 32) && (sim.pm || sim.bm)) { curC='C_SEA';
+    const pm = sim.pm ? `PM ${sim.pm}` + (sim.coef ? ` COEF ${sim.coef}` : '') : '', bm = sim.bm ? `BM ${sim.bm}` : '';
+    text(a, (pm && bm && bm < pm && bm > clockStr()) ? `${bm}  ${pm}` : `${pm}  ${bm}`.trim()); blank(a,4); }
+  curC = 'C_USER';
+}
 const JOURS = ['DIM','LUN','MAR','MER','JEU','VEN','SAM'];
 function dateStr(){ const d=new Date(); return `${JOURS[d.getDay()]} ${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}`; }
 function clockStr(){ const d=new Date(), h=d.getHours(), m=String(d.getMinutes()).padStart(2,'0');
   return sim.h24 ? `${String(h).padStart(2,'0')}:${m}` : `${h%12||12}:${m}`; }
 
 function buildCols(){
-  const a = []; blank(a, W);
+  const a = []; a.c = []; curC = 'C_USER'; blank(a, W);
   const draft = $('msg').value.trim();
   if (draft) { text(a, draft); blank(a, W); return a; }       // aperçu du message en cours
-  text(a, info && !demo ? info.clock : clockStr()); blank(a, 4);
-  text(a, dateStr()); blank(a, 4);
-  if (sim.temp != null) { const ic = ICONS[iconFor(sim.wcode)]; if (ic) { a.push(...ic); blank(a,1); }
-    text(a, `${Math.round(sim.temp)}°C`); blank(a, 4); }
+  if (sim.mode === 0) { curC = 'C_CYAN'; text(a, info && !demo ? info.clock : clockStr()); blank(a, 4); curC = 'C_USER'; }
+  if (sim.mode !== 1) pushInfos(a);
   for (const m of sim.messages) { text(a, m); blank(a, 4); }
   blank(a, W); return a;
 }
-
 const sim = { bri:40, spd:45, color:'#00a0ff', rbow:false, h24:true, temp:8, wcode:2, city:'Rennes',
-  messages:['Bonjour !'] };
+  messages:['Bonjour !'], mode:2, info:63, every:1, multi:true, port:'Saint-Malo', ty:[9,4], tt:[11,6], pm:'14:32', bm:'20:51', coef:78 };
+let simInfo = true, lastMin = -1;
+function startSimInfo(){ simInfo = true; cols = buildCols(); pos = 0; }
+const DIG3 = [[0x1F,0x11,0x1F],[0x12,0x1F,0x10],[0x1D,0x15,0x17],[0x15,0x15,0x1F],[0x07,0x04,0x1F],[0x17,0x15,0x1D],[0x1F,0x15,0x1D],[0x01,0x01,0x1F],[0x1F,0x15,0x1F],[0x17,0x15,0x1F]];
+function clockFrame(){        // heure fixe style A -> tableau [x][y] de couleurs
+  const f = Array.from({length:W}, () => Array(H).fill(null)), d = new Date();
+  let h = d.getHours(); if (!sim.h24) h = h % 12 || 12;
+  const ch = sim.multi ? PAL.C_CYAN : sim.color, cm = sim.multi ? PAL.C_AMBER : sim.color;
+  const dig = (x0, n, c) => { if (n < 0) return; DIG3[n].forEach((b, cx) => { for (let y = 0; y < 5; y++) if (b & (1 << y)) f[x0+cx][y] = c; }); };
+  dig(0, (sim.h24 || h >= 10) ? Math.floor(h/10) : -1, ch); dig(4, h % 10, ch);
+  dig(7, Math.floor(d.getMinutes()/10), cm); dig(11, d.getMinutes() % 10, cm);
+  const n = Math.round(d.getSeconds()*14/60); for (let x = 0; x < n; x++) f[x][6] = '#64748b';
+  return f;
+}
 let cols = [], pos = 0, last = 0, lastDraft = null;
 const cv = $('mx'), ctx = cv.getContext('2d');
 const hex = c => [1,3,5].map(i => parseInt(c.substr(i,2),16));
 function hsl(h){ const f = n => { const k=(n+h/30)%12; return 255*(0.5-0.5*Math.max(-1,Math.min(k-3,9-k,1))); }; return [f(0),f(8),f(4)]; }
 
-function draw(){
+function draw(frame){
   const cw = cv.width / W, ch = cv.height / H, r = Math.min(cw,ch)*0.36;
   ctx.fillStyle = '#05060a'; ctx.fillRect(0,0,cv.width,cv.height);
   const k = 0.35 + 0.65 * Math.min(1, sim.bri / 100);          // luminosité perçue à l'écran
-  const base = hex(sim.color);
   for (let x = 0; x < W; x++) {
-    const src = pos + x, bits = cols[src] || 0;
-    const rgb = sim.rbow ? hsl((src*6)%360) : base;
+    const src = pos + x, bits = cols[src] || 0, pc = (cols.c && cols.c[src]) || 'C_USER';
+    const rgb = frame ? null : sim.rbow ? hsl((src*6)%360) : hex((sim.multi && PAL[pc]) || sim.color);
     for (let y = 0; y < H; y++) {
-      const on = bits & (1 << y), cx = (x+.5)*cw, cy = (y+.5)*ch;
+      const cx = (x+.5)*cw, cy = (y+.5)*ch;
+      const on = frame ? frame[x][y] : (bits & (1 << y));
       if (on) {
-        const [R,G,B] = rgb.map(v => Math.round(v*k));
+        const [R,G,B] = (frame ? hex(on) : rgb).map(v => Math.round(v*k));
         ctx.shadowColor = `rgba(${R},${G},${B},${0.9*k})`; ctx.shadowBlur = r*1.6*k;
         ctx.fillStyle = `rgb(${R},${G},${B})`;
       } else { ctx.shadowBlur = 0; ctx.fillStyle = '#14171f'; }
@@ -373,7 +462,15 @@ function tick(t){
   const draft = $('msg').value.trim();
   if (draft !== lastDraft) { lastDraft = draft; cols = buildCols(); pos = 0;
     $('mode').textContent = draft ? 'Aperçu de votre message' : "Ce qu'affiche votre PixBleep"; }
-  if (t - last >= sim.spd) { last = t; pos++; if (pos >= cols.length) { pos = 0; cols = buildCols(); } draw(); }
+  const m = new Date().getMinutes();
+  if (lastMin < 0) lastMin = m;
+  if (m !== lastMin) { lastMin = m; if (sim.mode === 2 && m % sim.every === 0 && !draft) startSimInfo(); }
+  const scrolling = draft || sim.mode === 0 || simInfo;
+  if (!scrolling) { if (t - last >= 200) { last = t; draw(clockFrame()); } }
+  else if (t - last >= sim.spd) { last = t; pos++;
+    if (pos >= cols.length) { pos = 0; if (simInfo && !draft) { simInfo = false; } cols = buildCols(); }
+    if (sim.mode !== 0 && simInfo && cols.length <= 2*W) simInfo = false;
+    draw(); }
   requestAnimationFrame(tick);
 }
 cols = buildCols(); requestAnimationFrame(tick);
