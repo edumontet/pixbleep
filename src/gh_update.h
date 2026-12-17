@@ -34,19 +34,18 @@ String updHost(const String &url) {
 }
 void updPrepareTls(BearSSL::WiFiClientSecure &tls, const String &url) {
   tls.setInsecure();          // pas de magasin de certificats sur l'ESP8266
-  if (tls.probeMaxFragmentLength(updHost(url).c_str(), 443, 1024)) tls.setBufferSizes(1024, 1024);
 }
 String memInfo() {
   return " (mémoire " + String(ESP.getFreeHeap()) + ", bloc " + String(ESP.getMaxFreeBlockSize()) + ")";
 }
 
 bool updHttpsGet(const String &url, String &out) {
-  BearSSL::WiFiClientSecure tls;
-  updPrepareTls(tls, url);
+  std::unique_ptr<BearSSL::WiFiClientSecure> tls(new BearSSL::WiFiClientSecure);
+  updPrepareTls(*tls, url);
   HTTPClient https;
   https.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   https.setTimeout(10000);
-  if (!https.begin(tls, url)) return false;
+  if (!https.begin(*tls, url)) return false;
   int code = https.GET();
   bool ok = (code == 200);
   if (ok) out = https.getString();
@@ -96,11 +95,11 @@ bool updRun() {
   if (f) { f.print(upd.latestBuild); f.close(); }
   updSaveError("installation interrompue" + memInfo());
   strip.ClearTo(RgbColor(0)); strip.Show();
-  BearSSL::WiFiClientSecure tls;
-  updPrepareTls(tls, upd.binUrl);
+  std::unique_ptr<BearSSL::WiFiClientSecure> tls(new BearSSL::WiFiClientSecure);
+  updPrepareTls(*tls, upd.binUrl);
   ESPhttpUpdate.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   ESPhttpUpdate.rebootOnUpdate(true);
-  t_httpUpdate_return r = ESPhttpUpdate.update(tls, upd.binUrl);
+  t_httpUpdate_return r = ESPhttpUpdate.update(*tls, upd.binUrl);
   if (r == HTTP_UPDATE_FAILED) { updSaveError("échec de l'installation : " + ESPhttpUpdate.getLastErrorString() + memInfo()); return false; }
   if (r == HTTP_UPDATE_NO_UPDATES) { updSaveError("aucun fichier reçu"); return false; }
   return r == HTTP_UPDATE_OK;
@@ -124,9 +123,21 @@ void updRebootAndInstall(bool force) {
 void updLoop() {
   if (WiFi.status() != WL_CONNECTED) return;
   static bool bootDone = false;
+  static uint32_t connectedAt = 0;
   if (!bootDone) {
+    if (!connectedAt) connectedAt = millis();
+    if (millis() - connectedAt < 3000) return;     // laisser le Wi-Fi se stabiliser
     bootDone = true;
     updLoadError();
+    // Garde-fou : si la vérification précédente a fait planter la carte,
+    // on ne la refait pas toute seule (sinon boucle de redémarrages).
+    if (LittleFS.exists("/update.checking")) {
+      LittleFS.remove("/update.checking");
+      LittleFS.remove("/update.pending");
+      updSaveError("la vérification au démarrage a fait redémarrer la carte (" + ESP.getResetReason() + ")");
+      upd.lastCheck = millis();
+      return;
+    }
     bool forced = LittleFS.exists("/update.pending");
     if (forced) LittleFS.remove("/update.pending");
     File t = LittleFS.open("/update.target", "r");
@@ -137,7 +148,10 @@ void updLoop() {
       } else upd.failedBuild = target;    // elle a échoué
     }
     if (forced || FW_BUILD > 0) {
-      if (updCheck() && (forced || (FW_BUILD > 0 && upd.latestBuild != upd.failedBuild))) {
+      File c = LittleFS.open("/update.checking", "w"); if (c) { c.print("1"); c.close(); }
+      bool avail = updCheck();
+      LittleFS.remove("/update.checking");
+      if (avail && (forced || (FW_BUILD > 0 && upd.latestBuild != upd.failedBuild))) {
         updRun();                         // ne revient qu'en cas d'échec
         upd.failedBuild = upd.latestBuild;
       } else if (forced && upd.lastError.length()) {
