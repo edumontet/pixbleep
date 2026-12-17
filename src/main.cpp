@@ -252,10 +252,34 @@ const Icon* wxIcon(int c) {
 // Construction du texte défilant
 // ---------------------------------------------------------------------------
 void pushBlank(int n) { while (n-- > 0) colBuf.push_back(0); }
+// Lit le caractère suivant (UTF-8) et le ramène à la police 5x7 :
+// lettres accentuées -> lettre simple (é -> E), ° -> symbole degré, le reste -> espace.
+char nextGlyph(const String &s, size_t &i) {
+  uint8_t c = s[i];
+  if (c < 0x80) return c;
+  if (c == 0xC2 && i + 1 < s.length()) { uint8_t d = s[++i]; return d == 0xB0 ? 0x7F : ' '; }
+  if (c == 0xC3 && i + 1 < s.length()) {
+    uint16_t cp = 0xC0 + ((uint8_t)s[++i] - 0x80);
+    if (cp < 0xE0) cp += 0x20;                       // majuscule -> minuscule
+    if (cp >= 0xE0 && cp <= 0xE6) return 'A';
+    if (cp == 0xE7) return 'C';
+    if (cp >= 0xE8 && cp <= 0xEB) return 'E';
+    if (cp >= 0xEC && cp <= 0xEF) return 'I';
+    if (cp == 0xF1) return 'N';
+    if (cp >= 0xF2 && cp <= 0xF6) return 'O';
+    if (cp >= 0xF9 && cp <= 0xFC) return 'U';
+    if (cp == 0xFD || cp == 0xFF) return 'Y';
+    return ' ';
+  }
+  if (c == 0xC5 && i + 1 < s.length()) { uint8_t d = s[++i]; return (d == 0x92 || d == 0x93) ? 'O' : ' '; }
+  while (i + 1 < s.length() && ((uint8_t)s[i + 1] & 0xC0) == 0x80) i++;   // emoji, etc.
+  return ' ';
+}
+
 void pushText(const String &s) {
   uint8_t g[5];
   for (size_t i = 0; i < s.length(); i++) {
-    fontColumns(s[i], g);
+    fontColumns(nextGlyph(s, i), g);
     for (int c = 0; c < 5; c++) colBuf.push_back(g[c]);
     colBuf.push_back(0);
   }
