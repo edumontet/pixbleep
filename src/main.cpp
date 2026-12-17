@@ -726,9 +726,9 @@ void loop() {
       }
     } else {
       portalActive = false;
+      updLoop();        // en premier : une installation en attente passe avant tout le reste
       onlineStart();
       if (wxLastFetch == 0 || millis() - wxLastFetch > 900000UL) fetchWeather();
-      updLoop();
     }
   }
   if (otaStarted) { ArduinoOTA.handle(); MDNS.update(); }

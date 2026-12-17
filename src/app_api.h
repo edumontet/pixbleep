@@ -55,6 +55,8 @@ void handleAppInfo() {
   u["latest"]    = upd.latestVersion;
   u["available"] = upd.latestBuild > FW_BUILD;
   u["error"]     = upd.lastError;
+  d["heap"]    = ESP.getFreeHeap();
+  d["reset"]   = ESP.getResetReason();
   String out; serializeJson(d, out);
   server.send(200, "application/json", out);
 }
