@@ -222,7 +222,12 @@ function demoPost(url, d){
 
 async function refresh(){
   if (demo) { render(demoInfo()); $('dot').classList.remove('on'); $('conn').textContent = 'démo'; return; }
-  try { render(await (await fetch('/api/info')).json()); }
+  try {
+    const d = await (await fetch('/api/info', {cache:'no-store'})).json();
+    // La carte a changé de version : on recharge l'appli (elle est servie par la carte)
+    if (info && !demo && d.build !== info.build && !installing) { location.reload(); return; }
+    render(d);
+  }
   catch(e){
     if (!info) { enterDemo(); return; }
     $('dot').classList.remove('on'); $('conn').textContent = 'hors ligne';
@@ -350,7 +355,7 @@ async function install(){
 function done(ok, d, msg){
   installing = false; $('busy').classList.remove('show');
   if (d) render(d);
-  if (ok) toast(`PixBleep est à jour (${d.version})`);
+  if (ok) { toast(`PixBleep est à jour (${d.version})`); setTimeout(() => location.reload(), 1500); return; }
   else alert("L'installation n'a pas abouti : " + (msg || '') + '\nVous pouvez réessayer.');
   checkLatest();
 }
@@ -479,6 +484,8 @@ $('tms').oninput = e => $('tmsv').textContent = e.target.value;
 $('tstart').onclick = async () => { await post('/api/test', {n:100, ms:$('tms').value}); toast('Test lancé : regardez la guirlande'); };
 $('tstop').onclick  = async () => { await post('/api/test', {stop:1}); toast('Test arrêté'); };
 refresh().then(checkLatest); setInterval(refresh, 10000);
+// Retour sur l'appli (écran d'accueil iPhone, onglet) : on revérifie tout de suite
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { refresh(); checkLatest(); } });
 </script>
 </body>
 </html>
