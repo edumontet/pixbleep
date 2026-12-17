@@ -47,6 +47,17 @@ a{color:var(--acc)}
 canvas{width:100%;display:block;image-rendering:auto}
 .cap{display:flex;justify-content:space-between;margin-top:8px;font-size:.85em}
 .demo{background:#3b2a0a;color:#fcd34d;border-radius:10px;padding:8px 12px;margin-bottom:12px;font-size:.9em;display:none}
+.upd{display:none;align-items:center;gap:12px;background:linear-gradient(135deg,#0c4a6e,#1e3a8a);border:1px solid #38bdf8;border-radius:14px;padding:12px 14px;margin-bottom:12px;cursor:pointer}
+.upd.show{display:flex}
+.upd .ic{width:38px;height:38px;border-radius:9px;flex:0 0 auto}
+.upd .tx{flex:1;line-height:1.3}.upd .tx b{display:block}.upd .tx small{color:#bae6fd}
+.upd button{flex:0 0 auto;border-radius:999px;padding:8px 16px}
+.badge{display:inline-block;min-width:18px;height:18px;border-radius:9px;background:#ef4444;color:#fff;font-size:.75em;text-align:center;line-height:18px;margin-left:6px;vertical-align:2px}
+#busy{position:fixed;inset:0;background:#0d0f14ee;display:none;flex-direction:column;align-items:center;justify-content:center;gap:16px;z-index:9;text-align:center;padding:24px}
+#busy.show{display:flex}
+.spin{width:54px;height:54px;border:5px solid #262b36;border-top-color:#38bdf8;border-radius:50%;animation:sp 1s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+.bar{width:240px;height:6px;background:#262b36;border-radius:3px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:#38bdf8;transition:width 1s linear}
 #toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#262b36;padding:10px 16px;border-radius:10px;opacity:0;transition:.3s;pointer-events:none}
 #toast.show{opacity:1}
 </style>
@@ -58,6 +69,11 @@ canvas{width:100%;display:block;image-rendering:auto}
     <div class="st"><span class="dot" id="dot"></span><span id="conn">…</span></div>
   </header>
 
+  <div class="upd" id="upd">
+    <img class="ic" src="icon.png" alt="">
+    <div class="tx"><b>Mise à jour disponible</b><small id="updtx">PixBleep</small></div>
+    <button id="updbtn">Installer</button>
+  </div>
   <div class="demo" id="demo">Mode démo : aucun PixBleep connecté. Tout ce que vous réglez ici est simulé sur l'écran ci-dessous.</div>
   <section class="card">
     <div class="matrix"><canvas id="mx" width="700" height="350"></canvas></div>
@@ -97,10 +113,10 @@ canvas{width:100%;display:block;image-rendering:auto}
   </section>
 
   <section class="card">
-    <h2>Mise à jour</h2>
+    <h2>Mise à jour<span class="badge" id="badge" style="display:none">1</span></h2>
     <div id="ver" class="mut">…</div>
     <div class="row">
-      <button class="sec" id="check">Rechercher une mise à jour</button>
+      <button class="sec" id="check">Rechercher</button>
       <button id="install" style="display:none">Installer</button>
     </div>
   </section>
@@ -110,6 +126,7 @@ canvas{width:100%;display:block;image-rendering:auto}
     <a href="/config">Réglages avancés</a> · <a href="/update">Mise à jour manuelle</a>
   </p>
 </main>
+<div id="busy"><div class="spin"></div><b id="busyt">Installation…</b><div class="bar"><i id="busyb"></i></div><small class="mut" id="busys">Ne débranchez pas le PixBleep. Il redémarre deux fois.</small></div>
 <div id="toast"></div>
 
 <script>
@@ -144,13 +161,7 @@ function render(d){
     $('rbow').checked = d.rbow; $('h24').checked = d.h24;
     if (document.activeElement !== $('city')) $('city').value = d.city;
   }
-  const u = d.update;
-  $('ver').innerHTML = `Version ${d.version}` + (u.available
-      ? ` · <span class="warn">nouvelle version ${esc(u.latest)} disponible</span>`
-      : u.checked && !u.error ? ' · <span class="ok">à jour</span>' : '')
-    + (u.error ? `<br><small>${esc(u.error)}</small>` : '');
-  $('install').style.display = (u.available || u.error) ? '' : 'none';
-  $('install').textContent = u.available ? 'Installer' : 'Redémarrer et réessayer';
+  showUpdate();
   $('addr').textContent = `${d.name} · http://${d.host} · http://${d.ip}`;
 }
 
@@ -210,16 +221,62 @@ $('rbow').onchange = e => setting('rbow', e.target.checked ? 1 : 0);
 $('h24').onchange  = e => setting('h24', e.target.checked ? 1 : 0);
 $('saveCity').onclick = async () => { await post('/api/settings', {city:$('city').value}); toast('Ville enregistrée, météo dans un instant'); setTimeout(refresh, 4000); };
 
-$('check').onclick = async () => {
-  $('check').disabled = true; $('check').textContent = 'Recherche…';
-  try { render(await post('/api/update/check')); } finally { $('check').disabled=false; $('check').textContent='Rechercher une mise à jour'; }
-};
-$('install').onclick = async () => {
-  if (!confirm((info.update.latest ? `Installer la version ${info.update.latest} ?` : 'Rechercher et installer la dernière version ?') + ' Le PixBleep va redémarrer (environ 1 minute).')) return;
-  await post('/api/update/run'); toast('Installation en cours…');
-  $('ver').textContent = 'Installation… ne débranchez pas le PixBleep.';
-  setTimeout(()=>location.reload(), 70000);
-};
+// ---------------------------------------------------------------------------
+// Mises à jour « à la iPhone » : c'est le téléphone qui lit le manifeste publié
+// sur GitHub (la carte n'a pas assez de mémoire pour le faire en marche).
+// ---------------------------------------------------------------------------
+let latest = null, latestErr = '', installing = false;
+async function checkLatest(){
+  if (!info || demo || !info.manifest) return;
+  try {
+    const r = await fetch(info.manifest + '?t=' + Date.now(), {cache:'no-store'});
+    latest = await r.json(); latestErr = '';
+  } catch(e) { latestErr = 'GitHub injoignable depuis ce téléphone'; }
+  showUpdate();
+}
+function showUpdate(){
+  if (!info) return;
+  const avail = !!(latest && latest.build > info.build);   // une version compilée à la main (build 0) voit aussi la version publiée
+  const err = info.update && info.update.error;
+  $('upd').classList.toggle('show', avail && !installing);
+  $('badge').style.display = avail ? '' : 'none';
+  if (avail) $('updtx').textContent = `PixBleep ${latest.version} · vous avez la ${info.version}`;
+  $('ver').innerHTML = `Version ${esc(String(info.version))}` +
+    (avail ? ` · <span class="warn">${esc(latest.version)} disponible</span>`
+           : latest ? ' · <span class="ok">à jour</span>' : (latestErr ? ` · <small>${esc(latestErr)}</small>` : '')) +
+    (err ? `<br><small>Dernier essai : ${esc(err)}</small>` : '');
+  $('install').style.display = avail ? '' : 'none';
+}
+async function install(){
+  if (!latest) return;
+  if (!confirm(`Installer PixBleep ${latest.version} ?\n\nLe PixBleep va redémarrer et l'installer (environ 1 minute).`)) return;
+  const from = info.build, t0 = Date.now(), total = 150;
+  installing = true; showUpdate();
+  $('busy').classList.add('show'); $('busyt').textContent = `Installation de la ${latest.version}…`;
+  try { await post('/api/update/run'); } catch(e) {}
+  const tick = setInterval(async () => {
+    const s = (Date.now() - t0) / 1000;
+    $('busyb').style.width = Math.min(100, s / total * 100) + '%';
+    try {
+      const d = await (await fetch('/api/info', {cache:'no-store'})).json();
+      if (d.build > from) { clearInterval(tick); done(true, d); return; }
+      if (s > 25 && d.update && d.update.error && d.build == from) { clearInterval(tick); done(false, d); return; }
+    } catch(e) { /* la carte redémarre */ }
+    if (s > total) { clearInterval(tick); done(false, null); }
+  }, 3000);
+}
+function done(ok, d){
+  installing = false; $('busy').classList.remove('show');
+  if (d) render(d);
+  if (ok) toast(`PixBleep est à jour (${d.version})`);
+  else alert("L'installation n'a pas abouti." + (d && d.update.error ? '\n' + d.update.error : '') + '\nVous pouvez réessayer.');
+  checkLatest();
+}
+$('check').onclick = async () => { $('check').disabled = true; await checkLatest(); $('check').disabled = false; if (latest && !(latest.build > info.build)) toast('Votre PixBleep est à jour'); };
+$('install').onclick = install;
+$('updbtn').onclick = e => { e.stopPropagation(); install(); };
+$('upd').onclick = install;
+setInterval(checkLatest, 600000);
 
 
 // ---------------------------------------------------------------------------
@@ -296,7 +353,7 @@ cols = buildCols(); requestAnimationFrame(tick);
 $('tms').oninput = e => $('tmsv').textContent = e.target.value;
 $('tstart').onclick = async () => { await post('/api/test', {n:100, ms:$('tms').value}); toast('Test lancé : regardez la guirlande'); };
 $('tstop').onclick  = async () => { await post('/api/test', {stop:1}); toast('Test arrêté'); };
-refresh(); setInterval(refresh, 10000);
+refresh().then(checkLatest); setInterval(refresh, 10000);
 </script>
 </body>
 </html>

@@ -38,6 +38,7 @@ void handleAppInfo() {
   d["rssi"]    = WiFi.RSSI();
   d["version"] = FW_VERSION;
   d["build"]   = FW_BUILD;
+  d["manifest"] = UPDATE_MANIFEST_URL;
   d["clock"]   = clockString();
   d["city"]    = cfg.city;
   if (isnan(wxTemp)) d["temp"] = nullptr; else d["temp"] = wxTemp;
