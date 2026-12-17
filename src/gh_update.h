@@ -120,7 +120,20 @@ void updRebootAndInstall(bool force) {
 // Une version dont l'installation a échoué n'est pas retentée toute seule (pas de
 // boucle de redémarrages) : seul le bouton de la web app la retente.
 // Les versions compilées à la main (FW_BUILD = 0) ne s'installent que via ce bouton.
+#ifndef DEVICE_SELF_UPDATE
+#define DEVICE_SELF_UPDATE 0
+#endif
 void updLoop() {
+  // Désactivé par défaut : avec ~23 Ko de mémoire, la connexion HTTPS à GitHub
+  // fait planter l'ESP8266. C'est la web app (le téléphone) qui télécharge le
+  // firmware sur GitHub et l'envoie à la carte par /update, en HTTP local.
+  if (!DEVICE_SELF_UPDATE) {
+    static bool cleaned = false;
+    if (!cleaned) { cleaned = true; LittleFS.remove("/update.checking"); LittleFS.remove("/update.pending");
+                    LittleFS.remove("/update.target"); LittleFS.remove("/update.log"); }
+    upd.runRequested = false;
+    return;
+  }
   if (WiFi.status() != WL_CONNECTED) return;
   static bool bootDone = false;
   static uint32_t connectedAt = 0;

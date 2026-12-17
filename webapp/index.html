@@ -126,7 +126,7 @@ canvas{width:100%;display:block;image-rendering:auto}
     <a href="/config">Réglages avancés</a> · <a href="/update">Mise à jour manuelle</a>
   </p>
 </main>
-<div id="busy"><div class="spin"></div><b id="busyt">Installation…</b><div class="bar"><i id="busyb"></i></div><small class="mut" id="busys">Ne débranchez pas le PixBleep. Il redémarre deux fois.</small></div>
+<div id="busy"><div class="spin"></div><b id="busyt">Installation…</b><div class="bar"><i id="busyb"></i></div><small class="mut" id="busys"></small><small class="mut">Ne débranchez pas le PixBleep et restez sur cette page.</small></div>
 <div id="toast"></div>
 
 <script>
@@ -247,29 +247,57 @@ function showUpdate(){
     (err ? `<br><small>Dernier essai : ${esc(err)}</small>` : '');
   $('install').style.display = avail ? '' : 'none';
 }
+// Le téléphone télécharge le firmware sur GitHub puis l'envoie à la carte (/update).
+function xhr(method, url, opts){
+  return new Promise((res, rej) => {
+    const x = new XMLHttpRequest(); x.open(method, url);
+    if (opts.type) x.responseType = opts.type;
+    for (const k in (opts.headers||{})) x.setRequestHeader(k, opts.headers[k]);
+    if (opts.onprog) (opts.up ? x.upload : x).onprogress = e => e.lengthComputable && opts.onprog(e.loaded / e.total);
+    x.onload = () => res(x); x.onerror = () => rej(new Error('réseau'));
+    x.send(opts.body || null);
+  });
+}
+function step(txt, frac){ $('busys').textContent = txt; $('busyb').style.width = Math.round(frac*100) + '%'; }
 async function install(){
   if (!latest) return;
-  if (!confirm(`Installer PixBleep ${latest.version} ?\n\nLe PixBleep va redémarrer et l'installer (environ 1 minute).`)) return;
-  const from = info.build, t0 = Date.now(), total = 150;
+  if (!confirm(`Installer PixBleep ${latest.version} ?\n\nLe téléphone télécharge la mise à jour puis l'envoie au PixBleep, qui redémarre (environ 1 minute). Restez sur cette page.`)) return;
+  const from = info.build;
   installing = true; showUpdate();
   $('busy').classList.add('show'); $('busyt').textContent = `Installation de la ${latest.version}…`;
-  try { await post('/api/update/run'); } catch(e) {}
-  const tick = setInterval(async () => {
-    const s = (Date.now() - t0) / 1000;
-    $('busyb').style.width = Math.min(100, s / total * 100) + '%';
-    try {
-      const d = await (await fetch('/api/info', {cache:'no-store'})).json();
-      if (d.build > from) { clearInterval(tick); done(true, d); return; }
-      if (s > 25 && d.update && d.update.error && d.build == from) { clearInterval(tick); done(false, d); return; }
-    } catch(e) { /* la carte redémarre */ }
-    if (s > total) { clearInterval(tick); done(false, null); }
-  }, 3000);
+  try {
+    const base = info.manifest.slice(0, info.manifest.lastIndexOf('/') + 1);
+    const url = /^https?:/.test(latest.bin) ? latest.bin : base + latest.bin;
+    step('Téléchargement depuis GitHub…', 0);
+    const dl = await xhr('GET', url + '?t=' + Date.now(), {type:'blob', onprog: f => step(`Téléchargement : ${Math.round(f*100)} %`, f*0.4)});
+    if (dl.status !== 200) throw new Error('téléchargement impossible (' + dl.status + ')');
+    let pw = localStorage.getItem('pixbleep.pw') || 'pixbleep', r;
+    for (let i = 0; i < 3; i++) {
+      const fd = new FormData(); fd.append('fw', dl.response, 'firmware.bin');
+      step('Envoi au PixBleep…', 0.4);
+      r = await xhr('POST', '/update', {body: fd, up: true, headers: {Authorization: 'Basic ' + btoa('admin:' + pw)},
+                                        onprog: f => step(`Envoi au PixBleep : ${Math.round(f*100)} %`, 0.4 + f*0.4)});
+      if (r.status !== 401) break;
+      pw = prompt('Mot de passe des réglages du PixBleep (par défaut : pixbleep)');
+      if (!pw) throw new Error('mot de passe requis');
+    }
+    if (r.status !== 200 || /chec/.test(r.responseText)) throw new Error('le PixBleep a refusé le fichier');
+    localStorage.setItem('pixbleep.pw', pw);
+    step('Redémarrage du PixBleep…', 0.85);
+    const t0 = Date.now();
+    while (Date.now() - t0 < 90000) {
+      await new Promise(z => setTimeout(z, 3000));
+      try { const d = await (await fetch('/api/info', {cache:'no-store'})).json();
+            if (d.build > from) { done(true, d); return; } } catch(e) {}
+    }
+    throw new Error('le PixBleep ne répond plus, débranchez-le et rebranchez-le');
+  } catch(e) { done(false, null, e.message); }
 }
-function done(ok, d){
+function done(ok, d, msg){
   installing = false; $('busy').classList.remove('show');
   if (d) render(d);
   if (ok) toast(`PixBleep est à jour (${d.version})`);
-  else alert("L'installation n'a pas abouti." + (d && d.update.error ? '\n' + d.update.error : '') + '\nVous pouvez réessayer.');
+  else alert("L'installation n'a pas abouti : " + (msg || '') + '\nVous pouvez réessayer.');
   checkLatest();
 }
 $('check').onclick = async () => { $('check').disabled = true; await checkLatest(); $('check').disabled = false; if (latest && !(latest.build > info.build)) toast('Votre PixBleep est à jour'); };
