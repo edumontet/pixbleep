@@ -3,7 +3,9 @@
  * récupérée d'une guirlande, montée en panneau (par défaut 14 x 7 = 98 LED).
  * Cible : Wemos D1 mini (ESP8266).
  *
- *  - Portail captif au premier démarrage (point d'accès PixBleep-XXXX)
+ *  - Portail captif au premier démarrage (point d'accès PixBleep-XXXXXX), en français
+ *  - Après la connexion : le point d'accès reste ~3 min et indique l'adresse
+ *    de l'appareil (http://<nom>.local et http://<IP>) ; l'IP défile aussi sur la matrice
  *  - Mises à jour par le Wi-Fi (OTA) : PlatformIO/espota et page web /update
  *  - Horloge (NTP), date, température et météo (Open-Meteo, sans clé)
  *  - Messages envoyés depuis le téléphone (page web), texte défilant
@@ -39,6 +41,9 @@
 #ifndef DEFAULT_SERPENTINE
 #define DEFAULT_SERPENTINE 1
 #endif
+#ifndef LAUNCHER_URL
+#define LAUNCHER_URL "https://edumontet.github.io/pixbleep/"
+#endif
 #ifndef DEFAULT_OTA_PASS
 #define DEFAULT_OTA_PASS "pixbleep"
 #endif
@@ -71,9 +76,25 @@ struct Config {
   String  tz, city, hostname, otaPass;
 } cfg;
 
-WiFiManager wm;
+// WiFiManager dont on rend accessible la page d'accueil du portail
+class PixWM : public WiFiManager {
+public:
+  void rootPage() { handleRoot(); }
+};
+PixWM wm;
 ESP8266WebServer server(80);
 bool serverStarted = false, otaStarted = false, portalActive = false;
+char apName[32];
+
+// Phase « Connecté ! » : le point d'accès reste ouvert un moment après la connexion
+const uint32_t AP_LINGER_MS = 180000UL;   // 3 minutes maximum
+uint32_t portalConnectedAt = 0;           // 0 = pas (encore) connecté via le portail
+uint32_t apLastStation = 0;
+bool     finishPortalNow = false;
+
+// Message temporaire en tête du texte défilant (ex. adresse IP)
+String   notice;
+uint32_t noticeUntil = 0;
 
 float   wxTemp = NAN;
 int     wxCode = -1;
@@ -259,9 +280,18 @@ String dateString() {
   return String(b);
 }
 
+void setNotice(const String &t, uint32_t ms) { notice = t; noticeUntil = millis() + ms; }
+
 void buildMarquee() {
   colBuf.clear();
   pushBlank(cfg.w);
+  // Pas encore de Wi-Fi : on indique comment configurer
+  if (portalActive && WiFi.status() != WL_CONNECTED) {
+    pushText(String("WIFI ? ") + apName); pushBlank(cfg.w);
+    marqueeBuiltAt = millis();
+    return;
+  }
+  if (notice.length() && (int32_t)(noticeUntil - millis()) > 0) { pushText(notice); pushBlank(6); }
   pushText(clockString()); pushBlank(4);
   String d = dateString(); if (d.length()) { pushText(d); pushBlank(4); }
   if (!isnan(wxTemp)) {
@@ -348,10 +378,18 @@ body{font-family:system-ui,sans-serif;max-width:560px;margin:auto;padding:12px;b
 a{color:#6cf}h1{font-size:1.4em}fieldset{border:1px solid #444;border-radius:8px;margin:10px 0}
 button,input,select{font-size:1em;padding:7px;margin:3px;border-radius:6px;border:1px solid #555;background:#222;color:#eee}
 button{cursor:pointer;background:#2a2a2a}input[type=range]{width:95%}.ok{color:#7d7}.warn{color:#f96}
-input[type=text]{width:95%}
+input[type=text]{width:95%}.addr{background:#1b2b1b;border-radius:8px;padding:8px;font-size:.95em}
+.nav{font-size:.95em}details{margin:10px 0}summary{cursor:pointer;color:#aaa}
 </style></head><body>)H";
 static const char HTML_NAV[] PROGMEM =
-  "<p><a href='/'>Accueil</a> · <a href='/config'>Réglages</a> · <a href='/update'>Mise à jour</a></p>";
+  "<p class='nav'><a href='/'>Accueil</a> · <a href='/config'>Réglages</a> · <a href='/update'>Mise à jour</a></p>";
+
+String ipStr() { return WiFi.localIP().toString(); }
+String addrBlock() {
+  return "<p class='addr'>Adresse de cet afficheur : <a href='http://" + cfg.hostname + ".local/'>" + cfg.hostname +
+         ".local</a> ou <a href='http://" + ipStr() + "/'>" + ipStr() + "</a></p>";
+}
+String hexColor() { char b[8]; snprintf(b, sizeof(b), "#%02x%02x%02x", cfg.r, cfg.g, cfg.b); return String(b); }
 
 String page(const String &b) { String s = FPSTR(HTML_HEAD); s += FPSTR(HTML_NAV); s += b; s += "</body></html>"; return s; }
 
@@ -366,22 +404,24 @@ void handleRoot() {
   String msgs;
   for (size_t i = 0; i < messages.size(); i++)
     msgs += "<li>" + messages[i] + " <a href='/api/delmsg?i=" + i + "'>✕</a></li>";
-  String b = "<h1>PixBleep</h1>"
+  String b = "<h1>PixBleep</h1>" + addrBlock() +
     "<fieldset><legend>Envoyer un message</legend>"
     "<form method='post' action='/api/msg'>"
     "<input type='text' name='t' maxlength='120' placeholder='Votre message…' autofocus>"
     "<button type='submit'>Afficher</button></form>"
-    "<ul>" + (msgs.length() ? msgs : String("<li><i>aucun</i></li>")) + "</ul>"
+    "<p>Messages affichés :</p><ul>" + (msgs.length() ? msgs : String("<li><i>aucun</i></li>")) + "</ul>"
     "<form method='post' action='/api/clear'><button>Tout effacer</button></form></fieldset>"
     "<fieldset><legend>Affichage</legend>"
     "Luminosité<br><input type=range min=2 max=180 value='" + String(cfg.brightness) +
       "' onchange=\"fetch('/api/set?bri='+this.value)\"><br>"
     "Vitesse<br><input type=range min=10 max=90 value='" + String(cfg.scrollMs) +
       "' onchange=\"fetch('/api/set?spd='+this.value)\"><br>"
+    "Couleur du texte <input type=color value='" + hexColor() +
+      "' onchange=\"fetch('/api/set?col='+this.value.substring(1))\"><br>"
     "<label><input type=checkbox " + (cfg.rainbow ? "checked" : "") +
       " onchange=\"fetch('/api/set?rbow='+(this.checked?1:0))\"> Arc-en-ciel</label></fieldset>"
-    "<p>Firmware " + FW_VERSION + " · " + cfg.hostname + ".local · " +
-      (isnan(wxTemp) ? String("météo —") : String((int)lroundf(wxTemp)) + "°C") + "</p>";
+    "<p><small>Version " + FW_VERSION + " · Météo " + cfg.city + " : " +
+      (isnan(wxTemp) ? String("—") : String((int)lroundf(wxTemp)) + " °C") + "</small></p>";
   server.send(200, "text/html; charset=utf-8", page(b));
 }
 
@@ -401,6 +441,10 @@ void handleApiSet() {
   if (server.hasArg("bri")) cfg.brightness = constrain(server.arg("bri").toInt(), 1, 220);
   if (server.hasArg("spd")) cfg.scrollMs = constrain(server.arg("spd").toInt(), 10, 120);
   if (server.hasArg("rbow")) cfg.rainbow = server.arg("rbow").toInt() != 0;
+  if (server.hasArg("col")) {   // couleur du texte, hexadécimal RRGGBB
+    uint32_t c = strtoul(server.arg("col").c_str(), nullptr, 16);
+    cfg.r = c >> 16; cfg.g = (c >> 8) & 0xFF; cfg.b = c & 0xFF;
+  }
   saveConfig();
   server.send(200, "application/json", "{\"ok\":true}");
 }
@@ -413,8 +457,12 @@ void handleConfigGet() {
   if (!authOk()) return;
   String ord; const char *names[] = {"RGB","RBG","GRB","GBR","BRG","BGR"};
   for (int i = 0; i < 6; i++) ord += opt(i, cfg.colorOrder, names[i]);
-  String b = "<h1>Réglages</h1><form method='post' action='/config'>"
-    "<fieldset><legend>Matrice</legend>"
+  String b = "<h1>Réglages</h1>" + addrBlock() + "<form method='post' action='/config'>"
+    "<fieldset><legend>Heure et météo</legend>"
+    "Ville pour la météo <input name='city' type=text value='" + cfg.city + "'><br>"
+    "<label><input type=checkbox name='h24' " + (cfg.h24 ? "checked" : "") + "> Heure sur 24 h</label></fieldset>"
+    "<details><summary>Réglages avancés (à ne modifier que si besoin)</summary>"
+    "<fieldset><legend>Afficheur</legend>"
     "Largeur <input name='w' type=number min=1 max=60 value='" + String(cfg.w) + "'> "
     "Hauteur <input name='h' type=number min=1 max=20 value='" + String(cfg.h) + "'><br>"
     "<small>Le fil DATA du ruban va sur la broche RX (fixe sur cette carte).</small><br>"
@@ -424,16 +472,16 @@ void handleConfigGet() {
     "<label><input type=checkbox name='flipx' " + (cfg.flipX ? "checked" : "") + "> Miroir horizontal</label> "
     "<label><input type=checkbox name='flipy' " + (cfg.flipY ? "checked" : "") + "> Miroir vertical</label>"
     "</fieldset>"
-    "<fieldset><legend>Heure & météo</legend>"
-    "<label><input type=checkbox name='h24' " + (cfg.h24 ? "checked" : "") + "> Format 24 h</label><br>"
-    "Fuseau (POSIX) <input name='tz' type=text value='" + cfg.tz + "'><br>"
-    "Ville météo <input name='city' type=text value='" + cfg.city + "'></fieldset>"
+    "<fieldset><legend>Heure</legend>"
+    "Fuseau horaire (format POSIX) <input name='tz' type=text value='" + cfg.tz + "'></fieldset>"
     "<fieldset><legend>Réseau</legend>"
-    "Nom d'hôte <input name='host' type=text value='" + cfg.hostname + "'><br>"
-    "Mot de passe (admin/OTA) <input name='ota' type=password placeholder='inchangé'></fieldset>"
-    "<button type=submit>Enregistrer et redémarrer</button></form>"
-    "<form method='post' action='/reset-wifi' onsubmit=\"return confirm('Effacer le Wi-Fi ?')\">"
-    "<button>Effacer le Wi-Fi</button></form>";
+    "Nom sur le réseau <input name='host' type=text value='" + cfg.hostname + "'><br>"
+    "Mot de passe des réglages (utilisateur admin) <input name='ota' type=password placeholder='inchangé'></fieldset>"
+    "</details>"
+    "<button type=submit>Enregistrer (l'afficheur redémarre)</button></form>"
+    "<p><small>Changer de box ou de Wi-Fi :</small></p>"
+    "<form method='post' action='/reset-wifi' onsubmit=\"return confirm('Oublier le Wi-Fi ? Il faudra se reconnecter au réseau " + String(apName) + "')\">"
+    "<button>Oublier le Wi-Fi</button></form>";
   server.send(200, "text/html; charset=utf-8", page(b));
 }
 
@@ -459,10 +507,11 @@ void handleConfigPost() {
 void handleUpdatePage() {
   if (!authOk()) return;
   server.send(200, "text/html; charset=utf-8", page(
-    "<h1>Mise à jour</h1><p>Version " + String(FW_VERSION) + ". Fichier "
-    "<code>.pio/build/d1_mini/firmware.bin</code></p>"
+    "<h1>Mise à jour</h1><p>Version actuelle : " + String(FW_VERSION) + "</p>"
+    "<p>1. Choisissez le fichier <b>.bin</b> du nouveau firmware<br>2. Appuyez sur « Installer »<br>"
+    "3. Patientez environ 30 secondes, l'afficheur redémarre tout seul.</p>"
     "<form method='post' action='/update' enctype='multipart/form-data'>"
-    "<input type=file name=fw accept='.bin'><button>Envoyer</button></form>"));
+    "<input type=file name=fw accept='.bin'><button>Installer</button></form>"));
 }
 
 #include "app_api.h"
@@ -484,7 +533,7 @@ void startServer() {
   server.on("/config", HTTP_POST, handleConfigPost);
   server.on("/reset-wifi", HTTP_POST, [] {
     if (!authOk()) return;
-    server.send(200, "text/html; charset=utf-8", page("<p>Wi-Fi effacé. Reconnectez-vous au point d'accès PixBleep-xxxx.</p>"));
+    server.send(200, "text/html; charset=utf-8", page(String("<p>Wi-Fi oublié. Connectez votre téléphone au réseau <b>") + apName + "</b> pour en choisir un autre.</p>"));
     delay(400); wm.resetSettings(); ESP.restart();
   });
   server.on("/update", HTTP_GET, handleUpdatePage);
@@ -493,7 +542,7 @@ void startServer() {
       if (!authOk()) return;
       bool ok = !Update.hasError();
       server.send(200, "text/html; charset=utf-8", page(ok
-        ? "<p class='ok'>Réussi, redémarrage…</p><script>setTimeout(()=>location='/',9000)</script>"
+        ? "<p class='ok'>Mise à jour réussie, redémarrage…</p><script>setTimeout(()=>location='/',9000)</script>"
         : String("<p class='warn'>Échec : ") + Update.getErrorString() + "</p>"));
       if (ok) { delay(400); ESP.restart(); }
     },
@@ -526,6 +575,79 @@ void startOta() {
 }
 
 // ---------------------------------------------------------------------------
+// Portail Wi-Fi : pages ajoutées au serveur de WiFiManager
+// ---------------------------------------------------------------------------
+static const char PORTAL_HEAD[] PROGMEM = "<!DOCTYPE html><html lang='fr'><head><meta charset='utf-8'>"
+  "<meta name='viewport' content='width=device-width,initial-scale=1'><title>PixBleep</title><style>"
+  "body{font-family:system-ui,sans-serif;max-width:480px;margin:auto;padding:16px;text-align:center}"
+  "h1{font-size:2em}.big{font-size:1.5em;word-break:break-all}a{color:#1677c8;font-weight:bold}"
+  ".box{border:2px solid #5cb85c;border-radius:10px;padding:14px;margin:14px 0}"
+  "button{font-size:1.2em;padding:10px 18px;border:0;border-radius:6px;background:#1fa3ec;color:#fff}"
+  "</style>";
+
+bool fromAp() { return wm.server->client().localIP() == WiFi.softAPIP(); }
+
+void sendPortalPage(const String &head, const String &body) {
+  wm.server->sendHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+  wm.server->send(200, "text/html; charset=utf-8", FPSTR(PORTAL_HEAD) + head + "</head><body>" + body + "</body></html>");
+}
+
+void handlePortalDone() {
+  wl_status_t st = WiFi.status();
+  if (st == WL_CONNECTED) {
+    String host = "http://" + cfg.hostname + ".local", ip = "http://" + ipStr();
+    sendPortalPage("", "<h1>Connecté !</h1>"
+      "<div class='box'>Votre PixBleep est maintenant ici :<br><br>"
+      "<span class='big'><a href='" + host + "/'>" + host + "</a></span><br><br>ou<br><br>"
+      "<span class='big'><a href='" + ip + "/'>" + ip + "</a></span></div>"
+      "<p><b>Maintenant :</b> reconnectez votre téléphone à votre Wi-Fi habituel (<b>" + WiFi.SSID() +
+      "</b>), puis ouvrez ce lien.</p>"
+      "<p><small>Pour le retrouver plus tard, gardez en favori : <a href='" LAUNCHER_URL "?name=" + cfg.hostname +
+      "&host=" + cfg.hostname + ".local&ip=" + ipStr() + "'>" LAUNCHER_URL "</a></small></p>"
+      "<p><small>L'adresse défile aussi sur l'afficheur. Ce réseau « " + String(apName) +
+      " » va disparaître dans quelques minutes.</small></p>");
+    return;
+  }
+  bool failed = (st == WL_WRONG_PASSWORD || st == WL_NO_SSID_AVAIL || st == WL_CONNECT_FAILED);
+  if (failed) {
+    sendPortalPage("", String("<h1>Connexion impossible</h1><p>") +
+      (st == WL_WRONG_PASSWORD ? "Le mot de passe semble incorrect." :
+       st == WL_NO_SSID_AVAIL  ? "Le réseau est introuvable." : "La connexion a échoué.") +
+      "</p><p><a href='/wifi'><button>Réessayer</button></a></p>");
+    return;
+  }
+  sendPortalPage("<meta http-equiv='refresh' content='3'>",
+    "<h1>Connexion en cours…</h1><p>Patientez, cette page se met à jour toute seule.</p>");
+}
+
+void portalServerSetup() {
+  // Accueil : après la connexion, on montre directement l'adresse
+  wm.server->on("/", [] {
+    if (WiFi.status() == WL_CONNECTED) {
+      if (!fromAp()) {   // quelqu'un arrive déjà par le réseau de la maison : on ferme le portail
+        finishPortalNow = true;
+        wm.server->send(200, "text/html; charset=utf-8",
+          FPSTR(PORTAL_HEAD) + String("<meta http-equiv='refresh' content='5'></head><body><h1>Un instant…</h1>"
+          "<p>PixBleep termine sa configuration.</p></body></html>"));
+        return;
+      }
+      handlePortalDone();
+      return;
+    }
+    wm.rootPage();
+  });
+  wm.server->on("/fini", handlePortalDone);
+  // Pages techniques du portail désactivées : retour à l'accueil
+  for (const char *u : {"/info", "/update", "/u", "/erase", "/param", "/0wifi"})
+    wm.server->on(u, [] { wm.server->sendHeader("Location", "/"); wm.server->send(302); });
+}
+
+// Appelée une fois que le Wi-Fi est connecté et que le portail est fermé
+void onlineStart() {
+  startServer();
+}
+
+// ---------------------------------------------------------------------------
 void setup() {
   Serial.begin(115200);
   delay(150);
@@ -540,27 +662,50 @@ void setup() {
 
   WiFi.hostname(cfg.hostname.c_str());
   WiFi.mode(WIFI_STA);
-  char ap[32];
-  snprintf(ap, sizeof(ap), "PixBleep-%06x", ESP.getChipId());
+  snprintf(apName, sizeof(apName), "PixBleep-%06x", ESP.getChipId());
+  wm.setDebugOutput(false);
+  wm.setTitle("PixBleep");
+  std::vector<const char *> menu = {"wifi", "restart"};
+  wm.setMenu(menu);
+  wm.setShowInfoUpdate(false);
+  wm.setShowInfoErase(false);
+  wm.setDisableConfigPortal(false);   // garder le point d'accès après la connexion (page « Connecté ! »)
+  wm.setWebServerCallback(portalServerSetup);
   wm.setConfigPortalBlocking(false);
   wm.setConnectTimeout(20);
-  wm.setAPCallback([](WiFiManager *) { portalActive = true; });
-  wm.setSaveConfigCallback([] { portalActive = false; });
-  wm.autoConnect(ap);
+  wm.setAPCallback([](WiFiManager *) { portalActive = true; buildMarquee(); scrollPos = 0; });
+  bool online = wm.autoConnect(apName);
 
   configTime(cfg.tz.c_str(), "pool.ntp.org", "time.nist.gov");
+  if (online) setNotice("IP " + ipStr(), 120000UL);   // au démarrage : l'adresse défile 2 min
   buildMarquee();
 }
 
 void loop() {
   wm.process();
   if (WiFi.status() == WL_CONNECTED) {
-    if (wm.getConfigPortalActive()) wm.stopConfigPortal();
-    portalActive = false;
     if (!otaStarted) { startOta(); MDNS.begin(cfg.hostname.c_str()); MDNS.addService("http", "tcp", 80); }
-    startServer();
-    if (wxLastFetch == 0 || millis() - wxLastFetch > 900000UL) fetchWeather();
-    updLoop();
+    if (wm.getConfigPortalActive()) {
+      // Connecté depuis le portail : on laisse le point d'accès ouvert pour afficher l'adresse
+      uint32_t now = millis();
+      if (!portalConnectedAt) {
+        portalConnectedAt = apLastStation = now;
+        setNotice("IP " + ipStr(), 600000UL);   // l'adresse défile 10 min
+        buildMarquee(); scrollPos = 0;
+      }
+      if (WiFi.softAPgetStationNum() > 0) apLastStation = now;
+      bool timeUp   = now - portalConnectedAt > AP_LINGER_MS;
+      bool everyoneLeft = (now - portalConnectedAt > 30000UL) && (now - apLastStation > 20000UL);
+      if (timeUp || everyoneLeft || finishPortalNow) {
+        wm.stopConfigPortal();
+        portalActive = false;
+      }
+    } else {
+      portalActive = false;
+      onlineStart();
+      if (wxLastFetch == 0 || millis() - wxLastFetch > 900000UL) fetchWeather();
+      updLoop();
+    }
   }
   if (otaStarted) { ArduinoOTA.handle(); MDNS.update(); }
   if (serverStarted) server.handleClient();
