@@ -24,6 +24,11 @@ void handleAppIndex() {
   server.send_P(200, "text/html; charset=utf-8", (PGM_P)WEBAPP_GZ, WEBAPP_GZ_LEN);
 }
 
+void handleAppIcon() {
+  server.sendHeader("Cache-Control", "max-age=604800");
+  server.send_P(200, "image/png", (PGM_P)ICON_PNG, ICON_PNG_LEN);
+}
+
 void handleAppInfo() {
   JsonDocument d;
   d["name"]    = cfg.hostname;
@@ -105,6 +110,9 @@ void handleAppUpdateRun() {
 
 void registerAppRoutes() {
   server.on("/",                  HTTP_GET,  handleAppIndex);
+  server.on("/apple-touch-icon.png", HTTP_GET, handleAppIcon);
+  server.on("/icon.png",           HTTP_GET, handleAppIcon);
+  server.on("/favicon.ico",        HTTP_GET, handleAppIcon);
   server.on("/simple",            HTTP_GET,  handleRoot);   // ancienne page, sans JavaScript
   server.on("/api/info",          HTTP_GET,  handleAppInfo);
   server.on("/api/message",       HTTP_POST, handleAppMessage);

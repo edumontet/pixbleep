@@ -18,6 +18,14 @@ out = ("// Généré automatiquement par tools/embed_webapp.py — ne pas modifi
        "#pragma once\n#include <Arduino.h>\n"
        "static const size_t WEBAPP_GZ_LEN = %d;\n"
        "static const uint8_t WEBAPP_GZ[] PROGMEM = {\n%s\n};\n") % (len(data), "\n".join(lines))
+# icône de l'écran d'accueil (180 px) servie par le PixBleep
+with open(os.path.join(root, "webapp", "icons", "icon-180.png"), "rb") as f:
+    icon = f.read()
+ilines = []
+for i in range(0, len(icon), 20):
+    ilines.append("  " + ",".join("0x%02x" % b for b in icon[i:i + 20]) + ",")
+out += ("static const size_t ICON_PNG_LEN = %d;\n"
+        "static const uint8_t ICON_PNG[] PROGMEM = {\n%s\n};\n") % (len(icon), "\n".join(ilines))
 old = open(dst).read() if os.path.exists(dst) else ""
 if old != out:
     with open(dst, "w") as f:
