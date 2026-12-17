@@ -94,7 +94,6 @@ bool updRun() {
   File f = LittleFS.open("/update.target", "w");
   if (f) { f.print(upd.latestBuild); f.close(); }
   updSaveError("installation interrompue" + memInfo());
-  strip.ClearTo(RgbColor(0)); strip.Show();
   std::unique_ptr<BearSSL::WiFiClientSecure> tls(new BearSSL::WiFiClientSecure);
   updPrepareTls(*tls, upd.binUrl);
   ESPhttpUpdate.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
@@ -112,73 +111,57 @@ void updRebootAndInstall(bool force) {
   ESP.restart();
 }
 
-// À appeler dans loop() quand le Wi-Fi est connecté, AVANT de démarrer le
-// serveur web et la météo.
-//  - Au démarrage : vérifie GitHub et installe si une version plus récente existe.
-//  - Toutes les 6 h : vérifie ; si une version est disponible, redémarre pour l'installer.
-//  - Chaque nuit vers 4 h : redémarre (mémoire remise à neuf, vérification au démarrage).
-// Une version dont l'installation a échoué n'est pas retentée toute seule (pas de
-// boucle de redémarrages) : seul le bouton de la web app la retente.
-// Les versions compilées à la main (FW_BUILD = 0) ne s'installent que via ce bouton.
 #ifndef DEVICE_SELF_UPDATE
-#define DEVICE_SELF_UPDATE 0
+#define DEVICE_SELF_UPDATE 1
 #endif
-void updLoop() {
-  // Désactivé par défaut : avec ~23 Ko de mémoire, la connexion HTTPS à GitHub
-  // fait planter l'ESP8266. C'est la web app (le téléphone) qui télécharge le
-  // firmware sur GitHub et l'envoie à la carte par /update, en HTTP local.
-  if (!DEVICE_SELF_UPDATE) {
-    static bool cleaned = false;
-    if (!cleaned) { cleaned = true; LittleFS.remove("/update.checking"); LittleFS.remove("/update.pending");
-                    LittleFS.remove("/update.target"); LittleFS.remove("/update.log"); }
-    upd.runRequested = false;
+
+// Mise à jour « à froid » : appelée tout au début de setup(), AVANT le ruban,
+// le portail et le serveur web, quand la mémoire est encore d'un seul bloc
+// (la connexion HTTPS à GitHub Pages a besoin d'environ 17 Ko contigus).
+// Le Wi-Fi est relancé avec les identifiants déjà enregistrés.
+// Garde-fou : si la tentative précédente a fait planter la carte, on saute
+// une fois (pas de boucle de redémarrages).
+void updBoot() {
+  updLoadError();
+  bool forced = LittleFS.exists("/update.pending");
+  LittleFS.remove("/update.pending");
+  File t = LittleFS.open("/update.target", "r");
+  if (t) {
+    int target = t.readString().toInt(); t.close();
+    if (FW_BUILD >= target) { LittleFS.remove("/update.target"); LittleFS.remove("/update.log"); upd.lastError = ""; }
+    else upd.failedBuild = target;
+  }
+  if (!DEVICE_SELF_UPDATE || !strlen(UPDATE_MANIFEST_URL)) return;
+  if (!forced && FW_BUILD == 0) return;            // version compilée à la main
+  if (LittleFS.exists("/update.checking")) {
+    LittleFS.remove("/update.checking");
+    updSaveError("la vérification précédente a fait redémarrer la carte (" + ESP.getResetReason() + ")");
     return;
   }
+  WiFi.persistent(false);
+  WiFi.mode(WIFI_STA);
+  WiFi.begin();                                     // identifiants enregistrés
+  uint32_t t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 12000) delay(100);
   if (WiFi.status() != WL_CONNECTED) return;
-  static bool bootDone = false;
-  static uint32_t connectedAt = 0;
-  if (!bootDone) {
-    if (!connectedAt) connectedAt = millis();
-    if (millis() - connectedAt < 3000) return;     // laisser le Wi-Fi se stabiliser
-    bootDone = true;
-    updLoadError();
-    // Garde-fou : si la vérification précédente a fait planter la carte,
-    // on ne la refait pas toute seule (sinon boucle de redémarrages).
-    if (LittleFS.exists("/update.checking")) {
-      LittleFS.remove("/update.checking");
-      LittleFS.remove("/update.pending");
-      updSaveError("la vérification au démarrage a fait redémarrer la carte (" + ESP.getResetReason() + ")");
-      upd.lastCheck = millis();
-      return;
-    }
-    bool forced = LittleFS.exists("/update.pending");
-    if (forced) LittleFS.remove("/update.pending");
-    File t = LittleFS.open("/update.target", "r");
-    if (t) {
-      int target = t.readString().toInt(); t.close();
-      if (FW_BUILD >= target) {           // la dernière installation a réussi
-        LittleFS.remove("/update.target"); LittleFS.remove("/update.log"); upd.lastError = "";
-      } else upd.failedBuild = target;    // elle a échoué
-    }
-    if (forced || FW_BUILD > 0) {
-      File c = LittleFS.open("/update.checking", "w"); if (c) { c.print("1"); c.close(); }
-      bool avail = updCheck();
-      LittleFS.remove("/update.checking");
-      if (avail && (forced || (FW_BUILD > 0 && upd.latestBuild != upd.failedBuild))) {
-        updRun();                         // ne revient qu'en cas d'échec
-        upd.failedBuild = upd.latestBuild;
-      } else if (forced && upd.lastError.length()) {
-        updSaveError(upd.lastError);
-      }
-    }
-    return;
-  }
+  File c = LittleFS.open("/update.checking", "w"); if (c) { c.print("1"); c.close(); }
+  Serial.printf("Vérification des mises à jour%s\n", memInfo().c_str());
+  bool avail = updCheck();
+  if (avail && (forced || upd.latestBuild != upd.failedBuild)) {
+    LittleFS.remove("/update.checking");
+    updRun();                                       // ne revient qu'en cas d'échec
+    upd.failedBuild = upd.latestBuild;
+  } else if (upd.lastError.length()) updSaveError(upd.lastError);
+  LittleFS.remove("/update.checking");
+}
+
+// Dans loop() : installation demandée par l'appli, et redémarrage de nuit
+// (vers 4 h) qui sert aussi à aller chercher la nouvelle version.
+void updLoop() {
   if (upd.runRequested) { upd.runRequested = false; updRebootAndInstall(true); return; }
-  // Redémarrage de nuit (une fois par jour au plus)
-  if (FW_BUILD > 0 && millis() > 20UL * 3600UL * 1000UL && time(nullptr) > 1700000000) {
+  if (!DEVICE_SELF_UPDATE || FW_BUILD == 0) return;
+  if (millis() > 3600UL * 1000UL && time(nullptr) > 1700000000) {
     time_t now = time(nullptr); struct tm *tmv = localtime(&now);
-    if (tmv->tm_hour == 4 && tmv->tm_min < 10) { updRebootAndInstall(false); return; }
+    if (tmv->tm_hour == 4 && tmv->tm_min < 5) updRebootAndInstall(false);
   }
-  if (millis() - upd.lastCheck < UPD_PERIOD_MS) return;
-  if (updCheck() && FW_BUILD > 0 && upd.latestBuild != upd.failedBuild) updRebootAndInstall(true);
 }

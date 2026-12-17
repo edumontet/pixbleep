@@ -13,6 +13,8 @@ bool httpsGet(const String &url, String &out);
 #define INF_DEMAIN 0x08
 #define INF_LUNE   0x10
 #define INF_MAREE  0x20
+#define INF_NEXT20 0x40
+#define INF_ALL    0x7F
 
 // Couleurs : 0 = couleur choisie dans l'appli, les autres sont fixes
 enum { C_USER = 0, C_CYAN, C_AMBER, C_PINK, C_MOON, C_SEA, C_GREY, C_WHITE };
@@ -21,6 +23,9 @@ static const uint8_t PALETTE[][3] = {
 };
 
 float tYmax = NAN, tYmin = NAN, tTmax = NAN, tTmin = NAN;   // hier / demain
+int   tCode = -1;                  // temps de demain (code WMO)
+int   w20Code = -1;                // temps dans 20 minutes
+float w20Rain = NAN;               // pluie dans 20 min (mm / 15 min)
 
 // ---------------------------------------------------------------------------
 // Lune (calcul local, sans Internet)
@@ -32,7 +37,7 @@ float moonPhase() {   // 0 = nouvelle lune, 0.5 = pleine lune
 }
 int moonPercent() { return (int)lround(50.0 * (1.0 - cos(2 * M_PI * moonPhase()))); }
 
-void pushMoon() {
+void moonCols(uint8_t out[7]) {
   float p = moonPhase(), k = cosf(2 * M_PI * p);
   int pct = moonPercent();
   for (int x = -3; x <= 3; x++) {
@@ -46,10 +51,10 @@ void pushMoon() {
       bool rim = d2 > 6.5f;
       if (lit || (pct < 6 && rim)) bits |= 1 << (y + 3);
     }
-    pushCol(bits);
+    out[x + 3] = bits;
   }
-  pushBlank(1);
 }
+void pushMoon() { uint8_t c[7]; moonCols(c); for (int i = 0; i < 7; i++) pushCol(c[i]); pushBlank(1); }
 
 // ---------------------------------------------------------------------------
 // Marée (Open-Meteo Marine, hauteur d'eau modélisée ; coefficient estimé
@@ -148,17 +153,33 @@ String degPair(float mx, float mn) {
   char b[16]; snprintf(b, sizeof(b), "%d/%d\x7f", (int)lroundf(mx), (int)lroundf(mn)); return String(b);
 }
 
-void pushInfos() {
-  if (cfg.info & INF_DATE) { String d = dateString(); if (d.length()) { curCol = C_PINK; pushText(d); pushBlank(4); } }
-  if ((cfg.info & INF_WX) && !isnan(wxTemp)) {
+const char* wxWord(int c) {
+  if (c < 0) return "";
+  if (c == 0) return "SOLEIL";
+  if (c <= 2) return "SOLEIL+NUAGES";
+  if (c == 3) return "NUAGES";
+  if (c == 45 || c == 48) return "BROUILLARD";
+  if ((c >= 71 && c <= 77) || c == 85 || c == 86) return "NEIGE";
+  if (c >= 95) return "ORAGE";
+  if ((c >= 51 && c <= 67) || (c >= 80 && c <= 82)) return "PLUIE";
+  return "NUAGES";
+}
+
+void pushInfos(uint8_t mask) {
+  uint8_t inf = cfg.info & mask;
+  if ((inf & INF_NEXT20) && w20Code >= 0) {
+    curCol = C_CYAN; pushText("DANS 20 MIN"); pushBlank(2); pushIcon(wxIcon(w20Code)); pushText(wxWord(w20Code)); pushBlank(4);
+  }
+  if (inf & INF_DATE) { String d = dateString(); if (d.length()) { curCol = C_PINK; pushText(d); pushBlank(4); } }
+  if ((inf & INF_WX) && !isnan(wxTemp)) {
     curCol = C_WHITE; pushIcon(wxIcon(wxCode));
     char tb[12]; snprintf(tb, sizeof(tb), "%d\x7f""C", (int)lroundf(wxTemp));
     pushText(String(tb)); pushBlank(4);
   }
-  if ((cfg.info & INF_HIER) && !isnan(tYmax)) { curCol = C_GREY; pushText("HIER " + degPair(tYmax, tYmin)); pushBlank(4); }
-  if ((cfg.info & INF_DEMAIN) && !isnan(tTmax)) { curCol = C_AMBER; pushText("DEMAIN " + degPair(tTmax, tTmin)); pushBlank(4); }
-  if ((cfg.info & INF_LUNE) && timeReady()) { curCol = C_MOON; pushMoon(); pushText(String(moonPercent()) + "%"); pushBlank(4); }
-  if (cfg.info & INF_MAREE) {
+  if ((inf & INF_HIER) && !isnan(tYmax)) { curCol = C_GREY; pushText("HIER " + degPair(tYmax, tYmin)); pushBlank(4); }
+  if ((inf & INF_DEMAIN) && !isnan(tTmax)) { curCol = C_AMBER; pushText("DEMAIN "); pushIcon(wxIcon(tCode)); pushText(degPair(tTmax, tTmin)); pushBlank(4); }
+  if ((inf & INF_LUNE) && timeReady()) { curCol = C_MOON; pushMoon(); pushText(String(moonPercent()) + "%"); pushBlank(4); }
+  if (inf & INF_MAREE) {
     const TideEv *pm = nextTide(true), *bm = nextTide(false);
     curCol = C_SEA;
     String a = pm ? "PM " + hhmm(pm->t) + (pm->coef ? " COEF " + String(pm->coef) : "") : "";
@@ -184,7 +205,7 @@ void buildMarquee() {
   }
   if (notice.length() && (int32_t)(noticeUntil - millis()) > 0) { pushText(notice); pushBlank(6); }
   if (cfg.mode == 0 || !timeReady()) { curCol = C_CYAN; pushText(clockString()); pushBlank(4); curCol = C_USER; }
-  if (cfg.mode != 1) pushInfos();
+  if (cfg.mode == 0 || cfg.mode == 2) pushInfos(INF_ALL);
   for (auto &m : messages) { pushText(m); pushBlank(4); }
   marqueeHasContent = colBuf.size() > base;
   pushBlank(cfg.w);
@@ -248,11 +269,103 @@ void renderClock() {
 }
 
 // ---------------------------------------------------------------------------
+// Mode 3 « écrans fixes » : l'heure, puis chaque info sur son propre écran,
+// sans défilement quand elle tient dans 14 colonnes (chiffres 3×5 + icône).
+// Une info trop longue (date, marée…) défile une fois.
+// ---------------------------------------------------------------------------
+static const uint8_t PAGE_ORDER[] = {0, INF_WX, INF_NEXT20, INF_DEMAIN, INF_HIER, INF_LUNE, INF_DATE, INF_MAREE, 0x80};
+int      pagePos = 0;
+bool     pageScroll = false;
+uint32_t pageStart = 0;
+
+// petits caractères 3×5 : chiffres, « - » et « ° » (2 colonnes)
+int glyph3(char ch, uint8_t out[3]) {
+  if (ch >= '0' && ch <= '9') { memcpy(out, DIG3[ch - '0'], 3); return 3; }
+  if (ch == '-') { out[0] = out[1] = out[2] = 0x04; return 3; }
+  if (ch == '\x7f') { out[0] = out[1] = 0x03; return 2; }
+  return 0;
+}
+int width3(const char *t) { int w = 0; uint8_t g[3]; for (; *t; t++) { int n = glyph3(*t, g); if (n) w += (w ? 1 : 0) + n; } return w; }
+void draw3(int x, int y, const char *t, const uint8_t *c) {
+  uint8_t g[3]; bool first = true;
+  for (; *t; t++) {
+    int n = glyph3(*t, g); if (!n) continue;
+    if (!first) x++;
+    first = false;
+    for (int cx = 0; cx < n; cx++, x++) for (int r = 0; r < 5; r++) if (g[cx] & (1 << r)) fbSet(x, y + r, c[0], c[1], c[2]);
+  }
+}
+void drawIcon7(int x0, int yoff, const uint8_t *cols, const uint8_t *c) {
+  for (int x = 0; x < 7; x++) for (int r = 0; r < 7; r++) if (cols[x] & (1 << r)) fbSet(x0 + x, yoff + r, c[0], c[1], c[2]);
+}
+// icône à gauche (7 colonnes) + nombre à droite. false si ça ne tient pas.
+bool iconNumber(const uint8_t *icon, int value, bool deg, uint8_t colIdx, bool draw) {
+  char t[8];
+  snprintf(t, sizeof(t), deg ? "%d\x7f" : "%d", value);
+  if (deg && width3(t) > 7) snprintf(t, sizeof(t), "%d", value);
+  int w = width3(t);
+  if (!icon || w > 7) return false;
+  if (!draw) return true;
+  fbClear();
+  uint8_t c[3]; colorOf(colIdx, 0, c[0], c[1], c[2]);
+  int yoff = (cfg.h - 7) / 2; if (yoff < 0) yoff = 0;
+  int x0 = (cfg.w - 14) / 2; if (x0 < 0) x0 = 0;
+  drawIcon7(x0, yoff, icon, c);
+  draw3(x0 + 14 - w, yoff + 1, t, c);
+  fbFlush();
+  return true;
+}
+bool staticPage(uint8_t k, bool draw) {
+  if (k == 0) { if (draw) renderClock(); return true; }
+  if (k == INF_WX && !isnan(wxTemp) && wxIcon(wxCode))
+    return iconNumber(wxIcon(wxCode)->col, (int)lroundf(wxTemp), true, C_WHITE, draw);
+  if (k == INF_DEMAIN && !isnan(tTmax) && wxIcon(tCode))
+    return iconNumber(wxIcon(tCode)->col, (int)lroundf(tTmax), true, C_AMBER, draw);
+  if (k == INF_LUNE && timeReady() && moonPercent() < 100) {
+    uint8_t mc[7]; moonCols(mc);
+    return iconNumber(mc, moonPercent(), false, C_MOON, draw);
+  }
+  return false;
+}
+void buildPageMarquee(uint8_t k) {
+  colBuf.clear(); colCol.clear(); curCol = C_USER;
+  pushBlank(cfg.w);
+  size_t base = colBuf.size();
+  if (k == 0x80) {
+    if (notice.length() && (int32_t)(noticeUntil - millis()) > 0) { pushText(notice); pushBlank(6); }
+    for (auto &m : messages) { pushText(m); pushBlank(4); }
+  } else pushInfos(k);
+  marqueeHasContent = colBuf.size() > base;
+  pushBlank(cfg.w);
+  marqueeBuiltAt = millis();
+}
+// Passe à l'écran suivant (ou va directement à `force`)
+void nextPage(int force = -1) {
+  pageStart = millis(); scrollPos = 0; lastStep = 0;
+  int n = sizeof(PAGE_ORDER);
+  for (int tries = 0; tries <= n; tries++) {
+    if (force >= 0) { pagePos = force; force = -1; } else pagePos = (pagePos + 1) % n;
+    uint8_t k = PAGE_ORDER[pagePos];
+    if (k && k != 0x80 && !(cfg.info & k)) continue;
+    if (staticPage(k, false)) { pageScroll = false; return; }
+    buildPageMarquee(k);
+    if (marqueeHasContent) { pageScroll = true; return; }
+  }
+  pagePos = 0; pageScroll = false;
+}
+void pageLoop() {   // écran fixe en cours
+  uint32_t dur = (uint32_t)cfg.pageSec * 1000UL * (PAGE_ORDER[pagePos] == 0 ? 2 : 1);   // l'heure reste deux fois plus longtemps
+  if (millis() - pageStart > dur) { nextPage(); return; }
+  if (millis() - lastStep >= 100) { lastStep = millis(); if (!staticPage(PAGE_ORDER[pagePos], true)) nextPage(); }
+}
+
+// ---------------------------------------------------------------------------
 // Enchaînement des modes
 // ---------------------------------------------------------------------------
 bool scrollingNow() {
   if (cfg.mode == 0 || !timeReady()) return true;
   if (portalActive && WiFi.status() != WL_CONNECTED) return true;
+  if (cfg.mode == 3) return pageScroll;
   if (infoActive && !marqueeHasContent) infoActive = false;
   return infoActive;
 }
@@ -266,4 +379,7 @@ bool infoDue() {
   return !first && (t->tm_min % cfg.every) == 0;
 }
 
-void startInfo() { infoActive = true; buildMarquee(); scrollPos = 0; lastStep = 0; }
+void startInfo() {
+  if (cfg.mode == 3 && timeReady()) { nextPage(sizeof(PAGE_ORDER) - 1); return; }   // messages tout de suite
+  infoActive = true; buildMarquee(); scrollPos = 0; lastStep = 0;
+}
