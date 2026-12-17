@@ -49,6 +49,20 @@ void handleAppInfo() {
   d["h24"]     = cfg.h24;
   char col[8]; snprintf(col, sizeof(col), "#%02x%02x%02x", cfg.r, cfg.g, cfg.b);
   d["color"]   = col;
+  d["mode"]  = cfg.mode;
+  d["info"]  = cfg.info;
+  d["every"] = cfg.every;
+  d["multi"] = cfg.multi;
+  d["port"]  = cfg.port;
+  if (timeReady()) { d["moon"] = moonPercent(); d["moonp"] = moonPhase(); }
+  if (!isnan(tYmax)) { d["ty"][0] = tYmax; d["ty"][1] = tYmin; }
+  if (!isnan(tTmax)) { d["tt"][0] = tTmax; d["tt"][1] = tTmin; }
+  {
+    const TideEv *pm = nextTide(true), *bm = nextTide(false);
+    if (pm) { d["pm"] = hhmm(pm->t); d["coef"] = pm->coef; }
+    if (bm) d["bm"] = hhmm(bm->t);
+    if (tideError.length()) d["tideErr"] = tideError;
+  }
   JsonArray m = d["messages"].to<JsonArray>();
   for (auto &s : messages) m.add(s);
   JsonObject u = d["update"].to<JsonObject>();
@@ -70,7 +84,7 @@ void handleAppMessage() {
   if (t.length() > 120) t = t.substring(0, 120);
   messages.push_back(t);
   if (messages.size() > 16) messages.erase(messages.begin());
-  saveMessages(); buildMarquee(); scrollPos = 0;
+  saveMessages(); startInfo();
   sendJsonOk();
 }
 
@@ -98,7 +112,15 @@ void handleAppSettings() {
     String c = server.arg("city"); c.trim();
     if (c.length() && c != cfg.city) { cfg.city = c; wxGeocoded = false; wxLastFetch = 0; wxTemp = NAN; }
   }
-  saveConfig(); buildMarquee();
+  if (server.hasArg("mode"))  { cfg.mode = constrain(server.arg("mode").toInt(), 0, 2); infoActive = false; }
+  if (server.hasArg("info"))  cfg.info  = server.arg("info").toInt() & 0x3F;
+  if (server.hasArg("every")) cfg.every = constrain(server.arg("every").toInt(), 1, 60);
+  if (server.hasArg("multi")) cfg.multi = server.arg("multi").toInt() != 0;
+  if (server.hasArg("port")) {
+    String p = server.arg("port"); p.trim();
+    if (p.length() && p != cfg.port) { cfg.port = p; portGeoPending = true; tideLastFetch = 0; tides.clear(); tideError = ""; }
+  }
+  saveConfig(); buildMarquee(); scrollPos = 0;
   sendJsonOk();
 }
 

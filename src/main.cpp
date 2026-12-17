@@ -74,6 +74,12 @@ struct Config {
   uint8_t scrollMs;
   bool    h24, rainbow;
   String  tz, city, hostname, otaPass;
+  uint8_t mode;         // 0 = défilement, 1 = heure fixe, 2 = heure fixe + infos
+  uint8_t info;         // infos affichées (bits INF_*)
+  uint8_t every;        // mode 2 : infos toutes les N minutes
+  bool    multi;        // une couleur par info
+  String  port;         // port pour la marée
+  float   portLat, portLon;
 } cfg;
 
 // WiFiManager dont on rend accessible la page d'accueil du portail
@@ -104,6 +110,9 @@ bool    wxGeocoded = false;
 
 std::vector<String> messages;
 std::vector<uint8_t> colBuf;   // colonnes du texte (bit0 = ligne du haut)
+std::vector<uint8_t> colCol;   // couleur de chaque colonne (index PALETTE)
+uint8_t curCol = 0;            // couleur en cours pour pushText/pushIcon
+bool infoActive = true;        // modes fixes : un passage des infos est en cours
 int    scrollPos = 0;
 uint32_t lastStep = 0, marqueeBuiltAt = 0;
 
@@ -119,6 +128,8 @@ void setDefaults() {
   cfg.tz = "CET-1CEST,M3.5.0,M10.5.0/3"; cfg.city = "Rennes";
   char hn[24]; snprintf(hn, sizeof(hn), "pixbleep-%06x", ESP.getChipId()); cfg.hostname = hn;
   cfg.otaPass = DEFAULT_OTA_PASS;
+  cfg.mode = 2; cfg.info = 0x3F; cfg.every = 1; cfg.multi = true;
+  cfg.port = "Saint-Malo"; cfg.portLat = 48.6493f; cfg.portLon = -2.0257f;
 }
 
 void loadConfig() {
@@ -140,12 +151,18 @@ void loadConfig() {
     cfg.city = (const char*)(d["city"] | cfg.city.c_str());
     cfg.hostname = (const char*)(d["host"] | cfg.hostname.c_str());
     cfg.otaPass = (const char*)(d["ota"] | cfg.otaPass.c_str());
+    cfg.mode = d["mode"] | cfg.mode; cfg.info = d["info"] | cfg.info;
+    cfg.every = d["every"] | cfg.every; cfg.multi = d["multi"] | cfg.multi;
+    cfg.port = (const char*)(d["port"] | cfg.port.c_str());
+    cfg.portLat = d["plat"] | cfg.portLat; cfg.portLon = d["plon"] | cfg.portLon;
   }
   f.close();
   if (cfg.w < 1 || cfg.w > 60) cfg.w = DEFAULT_MATRIX_W;
   if (cfg.h < 1 || cfg.h > 20) cfg.h = DEFAULT_MATRIX_H;
   if ((int)cfg.w * cfg.h > MAXLEDS) { cfg.w = DEFAULT_MATRIX_W; cfg.h = DEFAULT_MATRIX_H; }
   if (cfg.scrollMs < 10) cfg.scrollMs = 10;
+  if (cfg.mode > 2) cfg.mode = 2;
+  if (cfg.every < 1 || cfg.every > 60) cfg.every = 1;
 }
 
 void saveConfig() {
@@ -156,6 +173,8 @@ void saveConfig() {
   d["r"] = cfg.r; d["g"] = cfg.g; d["b"] = cfg.b; d["spd"] = cfg.scrollMs;
   d["h24"] = cfg.h24; d["rbow"] = cfg.rainbow;
   d["tz"] = cfg.tz; d["city"] = cfg.city; d["host"] = cfg.hostname; d["ota"] = cfg.otaPass;
+  d["mode"] = cfg.mode; d["info"] = cfg.info; d["every"] = cfg.every; d["multi"] = cfg.multi;
+  d["port"] = cfg.port; d["plat"] = cfg.portLat; d["plon"] = cfg.portLon;
   File f = LittleFS.open("/config.json", "w");
   if (f) { serializeJson(d, f); f.close(); }
 }
@@ -251,7 +270,8 @@ const Icon* wxIcon(int c) {
 // ---------------------------------------------------------------------------
 // Construction du texte défilant
 // ---------------------------------------------------------------------------
-void pushBlank(int n) { while (n-- > 0) colBuf.push_back(0); }
+void pushCol(uint8_t bits) { colBuf.push_back(bits); colCol.push_back(curCol); }
+void pushBlank(int n) { while (n-- > 0) pushCol(0); }
 // Lit le caractère suivant (UTF-8) et le ramène à la police 5x7 :
 // lettres accentuées -> lettre simple (é -> E), ° -> symbole degré, le reste -> espace.
 char nextGlyph(const String &s, size_t &i) {
@@ -280,11 +300,11 @@ void pushText(const String &s) {
   uint8_t g[5];
   for (size_t i = 0; i < s.length(); i++) {
     fontColumns(nextGlyph(s, i), g);
-    for (int c = 0; c < 5; c++) colBuf.push_back(g[c]);
-    colBuf.push_back(0);
+    for (int c = 0; c < 5; c++) pushCol(g[c]);
+    pushCol(0);
   }
 }
-void pushIcon(const Icon *ic) { if (!ic) return; for (int c = 0; c < ic->w; c++) colBuf.push_back(ic->col[c]); pushBlank(1); }
+void pushIcon(const Icon *ic) { if (!ic) return; for (int c = 0; c < ic->w; c++) pushCol(ic->col[c]); pushBlank(1); }
 
 bool timeReady() { return time(nullptr) > 1700000000; }
 
@@ -306,44 +326,7 @@ String dateString() {
 
 void setNotice(const String &t, uint32_t ms) { notice = t; noticeUntil = millis() + ms; }
 
-void buildMarquee() {
-  colBuf.clear();
-  pushBlank(cfg.w);
-  // Pas encore de Wi-Fi : on indique comment configurer
-  if (portalActive && WiFi.status() != WL_CONNECTED) {
-    pushText(String("WIFI ? ") + apName); pushBlank(cfg.w);
-    marqueeBuiltAt = millis();
-    return;
-  }
-  if (notice.length() && (int32_t)(noticeUntil - millis()) > 0) { pushText(notice); pushBlank(6); }
-  pushText(clockString()); pushBlank(4);
-  String d = dateString(); if (d.length()) { pushText(d); pushBlank(4); }
-  if (!isnan(wxTemp)) {
-    pushIcon(wxIcon(wxCode));
-    char tb[12]; snprintf(tb, sizeof(tb), "%d\x7f""C", (int)lroundf(wxTemp));
-    pushText(String(tb)); pushBlank(4);
-  }
-  for (auto &m : messages) { pushText(m); pushBlank(4); }
-  pushBlank(cfg.w);
-  marqueeBuiltAt = millis();
-}
-
-void render() {
-  fbClear();
-  int total = colBuf.size();
-  if (total) {
-    int yoff = (cfg.h - 7) / 2; if (yoff < 0) yoff = 0;
-    for (int x = 0; x < cfg.w; x++) {
-      int src = scrollPos + x;
-      if (src < 0 || src >= total) continue;
-      uint8_t bits = colBuf[src];
-      uint8_t r = cfg.r, g = cfg.g, b = cfg.b;
-      if (cfg.rainbow) { RgbColor c = HslColor(((src * 6) % 360) / 360.0f, 1.0f, 0.5f); r = c.R; g = c.G; b = c.B; }
-      for (int row = 0; row < 7; row++) if (bits & (1 << row)) fbSet(x, row + yoff, r, g, b);
-    }
-  }
-  fbFlush();
-}
+#include "infos.h"
 
 // ---------------------------------------------------------------------------
 // Météo via Open-Meteo (HTTPS, sans clé)
@@ -377,9 +360,10 @@ void geocodeCity() {
 void fetchWeather() {
   if (WiFi.status() != WL_CONNECTED) return;
   if (!wxGeocoded) { geocodeCity(); if (!wxGeocoded) { wxLastFetch = millis(); return; } }
-  char url[160];
+  char url[300];
   snprintf(url, sizeof(url),
-    "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,weather_code",
+    "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,weather_code"
+    "&daily=temperature_2m_max,temperature_2m_min&past_days=1&forecast_days=2&timezone=auto",
     wxLat, wxLon);
   String body;
   if (httpsGet(url, body)) {
@@ -387,6 +371,10 @@ void fetchWeather() {
     if (!deserializeJson(d, body)) {
       wxTemp = d["current"]["temperature_2m"].as<float>();
       wxCode = d["current"]["weather_code"].as<int>();
+      JsonArray mx = d["daily"]["temperature_2m_max"], mn = d["daily"]["temperature_2m_min"];
+      if (mx.size() >= 3 && mn.size() >= 3) {
+        tYmax = mx[0] | NAN; tYmin = mn[0] | NAN; tTmax = mx[2] | NAN; tTmin = mn[2] | NAN;
+      }
     }
   }
   wxLastFetch = millis();
@@ -729,6 +717,7 @@ void loop() {
       updLoop();        // en premier : une installation en attente passe avant tout le reste
       onlineStart();
       if (wxLastFetch == 0 || millis() - wxLastFetch > 900000UL) fetchWeather();
+      else if (tideLastFetch == 0 || millis() - tideLastFetch > 10800000UL) fetchTide();
     }
   }
   if (otaStarted) { ArduinoOTA.handle(); MDNS.update(); }
@@ -739,11 +728,20 @@ void loop() {
   if (testLoop()) return;   // test des LED en cours (web app)
 
   uint32_t now = millis();
+  if (!scrollingNow()) {
+    if (cfg.mode == 2 && infoDue()) { startInfo(); return; }
+    if (now - lastStep >= 100) { lastStep = now; renderClock(); }
+    return;
+  }
   if (now - lastStep >= cfg.scrollMs) {
     lastStep = now;
     render();
     scrollPos++;
-    if (scrollPos >= (int)colBuf.size()) { scrollPos = 0; buildMarquee(); }
+    if (scrollPos >= (int)colBuf.size()) {
+      scrollPos = 0;
+      if (infoActive) { infoActive = false; if (cfg.mode != 0) { lastStep = 0; return; } }
+      buildMarquee();
+    }
   }
 }
 
