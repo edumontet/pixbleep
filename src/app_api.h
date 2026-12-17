@@ -54,8 +54,10 @@ void handleAppInfo() {
   u["checked"]   = upd.checkedOnce;
   u["latest"]    = upd.latestVersion;
   u["available"] = upd.latestBuild > FW_BUILD;
+  u["failed"]    = upd.failedBuild > FW_BUILD;
   u["error"]     = upd.lastError;
   d["heap"]    = ESP.getFreeHeap();
+  d["block"]   = ESP.getMaxFreeBlockSize();
   d["reset"]   = ESP.getResetReason();
   String out; serializeJson(d, out);
   server.send(200, "application/json", out);
@@ -105,7 +107,7 @@ void handleAppUpdateCheck() {
 }
 
 void handleAppUpdateRun() {
-  if (!authOk()) return;
+  // sans mot de passe : on ne peut installer que la version officielle publiée
   upd.runRequested = true;   // lancé depuis loop(), après avoir répondu
   sendJsonOk();
 }

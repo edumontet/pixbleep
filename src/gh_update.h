@@ -25,22 +25,48 @@ struct UpdState {
 
 static const uint32_t UPD_PERIOD_MS = 6UL * 3600UL * 1000UL;
 
+// Client HTTPS : petits tampons si le serveur accepte MFLN, sinon tampon complet
+// (16 Ko, cas de GitHub Pages). Il faut donc beaucoup de mémoire d'un seul bloc :
+// c'est pour ça que vérification et installation se font au démarrage.
+String updHost(const String &url) {
+  String h = url.substring(url.indexOf("//") + 2);
+  return h.substring(0, h.indexOf('/'));
+}
+void updPrepareTls(BearSSL::WiFiClientSecure &tls, const String &url) {
+  tls.setInsecure();          // pas de magasin de certificats sur l'ESP8266
+  if (tls.probeMaxFragmentLength(updHost(url).c_str(), 443, 1024)) tls.setBufferSizes(1024, 1024);
+}
+String memInfo() {
+  return " (mémoire " + String(ESP.getFreeHeap()) + ", bloc " + String(ESP.getMaxFreeBlockSize()) + ")";
+}
+
 bool updHttpsGet(const String &url, String &out) {
-  std::unique_ptr<BearSSL::WiFiClientSecure> tls(new BearSSL::WiFiClientSecure);
-  tls->setInsecure();          // pas de magasin de certificats sur l'ESP8266
+  BearSSL::WiFiClientSecure tls;
+  updPrepareTls(tls, url);
   HTTPClient https;
   https.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   https.setTimeout(10000);
-  if (!https.begin(*tls, url)) return false;
+  if (!https.begin(tls, url)) return false;
   int code = https.GET();
   bool ok = (code == 200);
   if (ok) out = https.getString();
-  else upd.lastError = "HTTP " + String(code);
+  else upd.lastError = "vérification impossible : " + (code < 0 ? https.errorToString(code) : "HTTP " + String(code)) + memInfo();
   https.end();
   return ok;
 }
 
-// Renvoie true si une version plus récente est disponible.
+// Journal persistant : la dernière erreur survit au redémarrage.
+void updSaveError(const String &e) {
+  upd.lastError = e;
+  File f = LittleFS.open("/update.log", "w");
+  if (f) { f.print(e); f.close(); }
+}
+void updLoadError() {
+  File f = LittleFS.open("/update.log", "r");
+  if (f) { upd.lastError = f.readString(); f.close(); }
+}
+
+// Lit le manifeste. Renvoie true si une version plus récente est disponible.
 bool updCheck() {
   upd.lastCheck = millis();
   upd.checkedOnce = true;
@@ -59,85 +85,73 @@ bool updCheck() {
     bin = base + bin;
   }
   upd.binUrl = bin;
+  if (upd.lastError.startsWith("vérification")) upd.lastError = "";
   return upd.latestBuild > FW_BUILD && upd.binUrl.length();
 }
 
-// Journal persistant : la dernière erreur survit au redémarrage.
-void updSaveError(const String &e) {
-  upd.lastError = e;
-  File f = LittleFS.open("/update.log", "w");
-  if (f) { f.print(e); f.close(); }
-}
-void updLoadError() {
-  File f = LittleFS.open("/update.log", "r");
-  if (f) { upd.lastError = f.readString(); f.close(); }
-}
-
 // Télécharge et installe. Ne revient qu'en cas d'échec (sinon redémarrage).
-// Appelée au démarrage, AVANT le serveur web et la météo, pour avoir le
-// maximum de mémoire libre (la connexion HTTPS en demande beaucoup).
 bool updRun() {
-  if (!upd.binUrl.length() && !updCheck()) { updSaveError("vérification impossible : " + upd.lastError); return false; }
   Serial.printf("Mise à jour %s -> %s\n", FW_VERSION, upd.latestVersion.c_str());
+  File f = LittleFS.open("/update.target", "w");
+  if (f) { f.print(upd.latestBuild); f.close(); }
+  updSaveError("installation interrompue" + memInfo());
   strip.ClearTo(RgbColor(0)); strip.Show();
   BearSSL::WiFiClientSecure tls;
-  tls.setInsecure();
-  // Moins de mémoire si le serveur accepte des fragments TLS plus petits
-  String host = upd.binUrl.substring(upd.binUrl.indexOf("//") + 2);
-  host = host.substring(0, host.indexOf('/'));
-  bool mfln = tls.probeMaxFragmentLength(host.c_str(), 443, 1024);
-  if (mfln) tls.setBufferSizes(1024, 1024);
-  Serial.printf("Mémoire libre %u, MFLN %d\n", ESP.getFreeHeap(), mfln);
-  updSaveError("installation interrompue (mémoire libre " + String(ESP.getFreeHeap()) + ")");
+  updPrepareTls(tls, upd.binUrl);
   ESPhttpUpdate.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   ESPhttpUpdate.rebootOnUpdate(true);
   t_httpUpdate_return r = ESPhttpUpdate.update(tls, upd.binUrl);
-  if (r == HTTP_UPDATE_FAILED) { updSaveError("échec : " + ESPhttpUpdate.getLastErrorString()); return false; }
+  if (r == HTTP_UPDATE_FAILED) { updSaveError("échec de l'installation : " + ESPhttpUpdate.getLastErrorString() + memInfo()); return false; }
   if (r == HTTP_UPDATE_NO_UPDATES) { updSaveError("aucun fichier reçu"); return false; }
   return r == HTTP_UPDATE_OK;
 }
 
-// Demande une installation : on note un drapeau et on redémarre ;
-// l'installation se fait au démarrage suivant, mémoire encore vide.
-void updSchedule() {
-  File f = LittleFS.open("/update.pending", "w");
-  if (f) { f.print(upd.binUrl); f.close(); }
-  f = LittleFS.open("/update.target", "w");
-  if (f) { f.print(upd.latestBuild); f.close(); }
+// Redémarre pour vérifier / installer au démarrage, mémoire encore libre.
+void updRebootAndInstall(bool force) {
+  if (force) { File f = LittleFS.open("/update.pending", "w"); if (f) { f.print("1"); f.close(); } }
   delay(300);
   ESP.restart();
 }
 
-// À appeler dans loop() quand le Wi-Fi est connecté.
-// Les versions compilées à la main (FW_BUILD = 0) ne se mettent jamais à jour
-// toutes seules : seulement avec le bouton de la web app.
+// À appeler dans loop() quand le Wi-Fi est connecté, AVANT de démarrer le
+// serveur web et la météo.
+//  - Au démarrage : vérifie GitHub et installe si une version plus récente existe.
+//  - Toutes les 6 h : vérifie ; si une version est disponible, redémarre pour l'installer.
+//  - Chaque nuit vers 4 h : redémarre (mémoire remise à neuf, vérification au démarrage).
+// Une version dont l'installation a échoué n'est pas retentée toute seule (pas de
+// boucle de redémarrages) : seul le bouton de la web app la retente.
+// Les versions compilées à la main (FW_BUILD = 0) ne s'installent que via ce bouton.
 void updLoop() {
   if (WiFi.status() != WL_CONNECTED) return;
   static bool bootDone = false;
   if (!bootDone) {
     bootDone = true;
     updLoadError();
+    bool forced = LittleFS.exists("/update.pending");
+    if (forced) LittleFS.remove("/update.pending");
     File t = LittleFS.open("/update.target", "r");
     if (t) {
       int target = t.readString().toInt(); t.close();
       if (FW_BUILD >= target) {           // la dernière installation a réussi
         LittleFS.remove("/update.target"); LittleFS.remove("/update.log"); upd.lastError = "";
-      } else if (!LittleFS.exists("/update.pending")) {
-        upd.failedBuild = target;         // elle a échoué : pas de nouvel essai automatique
+      } else upd.failedBuild = target;    // elle a échoué
+    }
+    if (forced || FW_BUILD > 0) {
+      if (updCheck() && (forced || (FW_BUILD > 0 && upd.latestBuild != upd.failedBuild))) {
+        updRun();                         // ne revient qu'en cas d'échec
+        upd.failedBuild = upd.latestBuild;
+      } else if (forced && upd.lastError.length()) {
+        updSaveError(upd.lastError);
       }
     }
-    if (LittleFS.exists("/update.pending")) {
-      LittleFS.remove("/update.pending");
-      updRun();                      // ne revient qu'en cas d'échec
-      upd.failedBuild = upd.latestBuild;
-      return;
-    }
+    return;
   }
-  if (upd.runRequested) { upd.runRequested = false; if (updCheck()) updSchedule(); return; }
-  bool due = (!upd.checkedOnce && millis() > 30000UL) ||
-             (upd.checkedOnce && millis() - upd.lastCheck > UPD_PERIOD_MS);
-  if (!due) return;
-  // Pas de nouvel essai automatique d'une version qui a déjà échoué (évite une boucle
-  // de redémarrages) : seul le bouton « Installer » de la web app la retente.
-  if (updCheck() && FW_BUILD > 0 && upd.latestBuild != upd.failedBuild) updSchedule();
+  if (upd.runRequested) { upd.runRequested = false; updRebootAndInstall(true); return; }
+  // Redémarrage de nuit (une fois par jour au plus)
+  if (FW_BUILD > 0 && millis() > 20UL * 3600UL * 1000UL && time(nullptr) > 1700000000) {
+    time_t now = time(nullptr); struct tm *tmv = localtime(&now);
+    if (tmv->tm_hour == 4 && tmv->tm_min < 10) { updRebootAndInstall(false); return; }
+  }
+  if (millis() - upd.lastCheck < UPD_PERIOD_MS) return;
+  if (updCheck() && FW_BUILD > 0 && upd.latestBuild != upd.failedBuild) updRebootAndInstall(true);
 }

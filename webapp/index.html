@@ -142,7 +142,8 @@ function render(d){
       ? ` · <span class="warn">nouvelle version ${esc(u.latest)} disponible</span>`
       : u.checked && !u.error ? ' · <span class="ok">à jour</span>' : '')
     + (u.error ? `<br><small>${esc(u.error)}</small>` : '');
-  $('install').style.display = u.available ? '' : 'none';
+  $('install').style.display = (u.available || u.error) ? '' : 'none';
+  $('install').textContent = u.available ? 'Installer' : 'Redémarrer et réessayer';
   $('addr').textContent = `${d.name} · http://${d.host} · http://${d.ip}`;
 }
 
@@ -207,7 +208,7 @@ $('check').onclick = async () => {
   try { render(await post('/api/update/check')); } finally { $('check').disabled=false; $('check').textContent='Rechercher une mise à jour'; }
 };
 $('install').onclick = async () => {
-  if (!confirm(`Installer la version ${info.update.latest} ? Le PixBleep va redémarrer (environ 1 minute).`)) return;
+  if (!confirm((info.update.latest ? `Installer la version ${info.update.latest} ?` : 'Rechercher et installer la dernière version ?') + ' Le PixBleep va redémarrer (environ 1 minute).')) return;
   await post('/api/update/run'); toast('Installation en cours…');
   $('ver').textContent = 'Installation… ne débranchez pas le PixBleep.';
   setTimeout(()=>location.reload(), 70000);
