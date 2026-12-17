@@ -112,7 +112,40 @@ void handleAppUpdateRun() {
   sendJsonOk();
 }
 
+// ---------------------------------------------------------------------------
+// Test des LED : une seule LED allumée à la fois, dans l'ordre physique du ruban
+// (1re, 2e, 3e…), pour vérifier le câblage et repérer une LED morte.
+// ---------------------------------------------------------------------------
+int      testIdx = -1, testLoops = 0, testCount = 100;
+uint32_t testLast = 0;
+uint16_t testMs = 120;
+
+bool testLoop() {
+  if (testIdx < 0) return false;
+  if (millis() - testLast < testMs) return true;
+  testLast = millis();
+  strip.ClearTo(RgbColor(0));
+  strip.SetPixelColor(testIdx, RgbColor(90, 90, 90));
+  strip.Show();
+  if (++testIdx >= testCount) {
+    testIdx = 0;
+    if (++testLoops >= 3) { testIdx = -1; strip.ClearTo(RgbColor(0)); strip.Show(); }
+  }
+  return true;
+}
+
+void handleAppTest() {
+  if (server.hasArg("stop")) { testIdx = -1; strip.ClearTo(RgbColor(0)); strip.Show(); }
+  else {
+    testCount = constrain(server.hasArg("n") ? server.arg("n").toInt() : 100, 1, MAXLEDS);
+    testMs = constrain(server.hasArg("ms") ? server.arg("ms").toInt() : 120, 20, 2000);
+    testIdx = 0; testLoops = 0; testLast = 0;
+  }
+  sendJsonOk();
+}
+
 void registerAppRoutes() {
+  server.on("/api/test",          HTTP_POST, handleAppTest);
   server.on("/",                  HTTP_GET,  handleAppIndex);
   server.on("/apple-touch-icon.png", HTTP_GET, handleAppIcon);
   server.on("/icon.png",           HTTP_GET, handleAppIcon);

@@ -90,6 +90,13 @@ canvas{width:100%;display:block;image-rendering:auto}
   </section>
 
   <section class="card">
+    <h2>Test des LED</h2>
+    <p class="mut" style="margin:0 0 6px">Allume les LED une par une, dans l'ordre du ruban (3 tours), pour vérifier le câblage.</p>
+    <label>Vitesse : <span id="tmsv">120</span> ms par LED</label><input type="range" id="tms" min="30" max="500" value="120">
+    <div class="row"><button class="sec" id="tstart">Lancer le test</button><button class="sec" id="tstop">Arrêter</button></div>
+  </section>
+
+  <section class="card">
     <h2>Mise à jour</h2>
     <div id="ver" class="mut">…</div>
     <div class="row">
@@ -286,6 +293,9 @@ function tick(t){
 }
 cols = buildCols(); requestAnimationFrame(tick);
 
+$('tms').oninput = e => $('tmsv').textContent = e.target.value;
+$('tstart').onclick = async () => { await post('/api/test', {n:100, ms:$('tms').value}); toast('Test lancé : regardez la guirlande'); };
+$('tstop').onclick  = async () => { await post('/api/test', {stop:1}); toast('Test arrêté'); };
 refresh(); setInterval(refresh, 10000);
 </script>
 </body>

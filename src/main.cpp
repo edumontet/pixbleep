@@ -736,6 +736,8 @@ void loop() {
 
   if (millis() - marqueeBuiltAt > 60000UL) { int keep = scrollPos; buildMarquee(); if (keep < (int)colBuf.size()) scrollPos = keep; }
 
+  if (testLoop()) return;   // test des LED en cours (web app)
+
   uint32_t now = millis();
   if (now - lastStep >= cfg.scrollMs) {
     lastStep = now;
