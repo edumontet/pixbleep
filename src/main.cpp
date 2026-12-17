@@ -1,0 +1,587 @@
+/*
+ * PixBleep — firmware maison pour une matrice de LED adressables (WS2811)
+ * récupérée d'une guirlande, montée en panneau (par défaut 14 x 7 = 98 LED).
+ * Cible : Wemos D1 mini (ESP8266).
+ *
+ *  - Portail captif au premier démarrage (point d'accès PixBleep-XXXX)
+ *  - Mises à jour par le Wi-Fi (OTA) : PlatformIO/espota et page web /update
+ *  - Horloge (NTP), date, température et météo (Open-Meteo, sans clé)
+ *  - Messages envoyés depuis le téléphone (page web), texte défilant
+ *  - Dimensions, sens du serpentin, ordre des couleurs réglables depuis /config
+ *
+ * CÂBLAGE (D1 mini) :
+ *   ruban DATA  -> broche RX (GPIO3), via une résistance ~330 Ω
+ *   ruban GND   -> GND (masse commune avec l'alimentation 5 V)
+ *   ruban +5V   -> 5 V de la guirlande (et 5V du D1 mini pour l'alimenter)
+ *   Le pilotage se fait en DMA sur RX : affichage stable même avec le Wi-Fi.
+ */
+#include <Arduino.h>
+#include <ESP8266WiFi.h>
+#include <ESP8266WebServer.h>
+#include <ESP8266mDNS.h>
+#include <ArduinoOTA.h>
+#include <WiFiManager.h>
+#include <ESP8266HTTPClient.h>
+#include <WiFiClientSecureBearSSL.h>
+#include <ArduinoJson.h>
+#include <LittleFS.h>
+#include <NeoPixelBus.h>
+#include <time.h>
+#include <vector>
+#include "font5x7.h"
+
+#ifndef DEFAULT_MATRIX_W
+#define DEFAULT_MATRIX_W 14
+#endif
+#ifndef DEFAULT_MATRIX_H
+#define DEFAULT_MATRIX_H 7
+#endif
+#ifndef DEFAULT_SERPENTINE
+#define DEFAULT_SERPENTINE 1
+#endif
+#ifndef DEFAULT_OTA_PASS
+#define DEFAULT_OTA_PASS "pixbleep"
+#endif
+
+// FW_BUILD est fourni par le CI GitHub (numéro de build). 0 = compilé à la main.
+#ifndef FW_BUILD
+#define FW_BUILD 0
+#endif
+#define PB_STR2(x) #x
+#define PB_STR(x) PB_STR2(x)
+static const char *FW_VERSION = "1.1." PB_STR(FW_BUILD);
+static const int MAXLEDS = 200;
+
+// Pilotage DMA : la broche de données est forcément RX/GPIO3 sur l'ESP8266.
+NeoPixelBus<NeoRgbFeature, NeoEsp8266Dma800KbpsMethod> strip(MAXLEDS);
+uint8_t fb[MAXLEDS * 3];   // tampon image (R,G,B par LED) avant luminosité/limite
+
+String urlEncode(const String &s);
+
+// ---------------------------------------------------------------------------
+struct Config {
+  uint8_t w, h;
+  bool    serpentine, flipX, flipY;
+  uint8_t colorOrder;   // 0=RGB 1=RBG 2=GRB 3=GBR 4=BRG 5=BGR
+  uint8_t brightness;   // 0..255
+  uint16_t maxMa;       // plafond de courant estimé (mA)
+  uint8_t r, g, b;
+  uint8_t scrollMs;
+  bool    h24, rainbow;
+  String  tz, city, hostname, otaPass;
+} cfg;
+
+WiFiManager wm;
+ESP8266WebServer server(80);
+bool serverStarted = false, otaStarted = false, portalActive = false;
+
+float   wxTemp = NAN;
+int     wxCode = -1;
+double  wxLat = NAN, wxLon = NAN;
+uint32_t wxLastFetch = 0;
+bool    wxGeocoded = false;
+
+std::vector<String> messages;
+std::vector<uint8_t> colBuf;   // colonnes du texte (bit0 = ligne du haut)
+int    scrollPos = 0;
+uint32_t lastStep = 0, marqueeBuiltAt = 0;
+
+// ---------------------------------------------------------------------------
+// Configuration & messages en LittleFS (JSON)
+// ---------------------------------------------------------------------------
+void setDefaults() {
+  cfg.w = DEFAULT_MATRIX_W; cfg.h = DEFAULT_MATRIX_H;
+  cfg.serpentine = DEFAULT_SERPENTINE; cfg.flipX = false; cfg.flipY = false;
+  cfg.colorOrder = 0; cfg.brightness = 40; cfg.maxMa = 1500;
+  cfg.r = 0; cfg.g = 160; cfg.b = 255; cfg.scrollMs = 45;
+  cfg.h24 = true; cfg.rainbow = false;
+  cfg.tz = "CET-1CEST,M3.5.0,M10.5.0/3"; cfg.city = "Rennes";
+  char hn[24]; snprintf(hn, sizeof(hn), "pixbleep-%06x", ESP.getChipId()); cfg.hostname = hn;
+  cfg.otaPass = DEFAULT_OTA_PASS;
+}
+
+void loadConfig() {
+  setDefaults();
+  File f = LittleFS.open("/config.json", "r");
+  if (!f) return;
+  JsonDocument d;
+  if (!deserializeJson(d, f)) {
+    cfg.w = d["w"] | cfg.w; cfg.h = d["h"] | cfg.h;
+    cfg.serpentine = d["serp"] | cfg.serpentine;
+    cfg.flipX = d["flipx"] | cfg.flipX; cfg.flipY = d["flipy"] | cfg.flipY;
+    cfg.colorOrder = d["ord"] | cfg.colorOrder;
+    cfg.brightness = d["bri"] | cfg.brightness;
+    cfg.maxMa = d["mA"] | cfg.maxMa;
+    cfg.r = d["r"] | cfg.r; cfg.g = d["g"] | cfg.g; cfg.b = d["b"] | cfg.b;
+    cfg.scrollMs = d["spd"] | cfg.scrollMs;
+    cfg.h24 = d["h24"] | cfg.h24; cfg.rainbow = d["rbow"] | cfg.rainbow;
+    cfg.tz = (const char*)(d["tz"] | cfg.tz.c_str());
+    cfg.city = (const char*)(d["city"] | cfg.city.c_str());
+    cfg.hostname = (const char*)(d["host"] | cfg.hostname.c_str());
+    cfg.otaPass = (const char*)(d["ota"] | cfg.otaPass.c_str());
+  }
+  f.close();
+  if (cfg.w < 1 || cfg.w > 60) cfg.w = DEFAULT_MATRIX_W;
+  if (cfg.h < 1 || cfg.h > 20) cfg.h = DEFAULT_MATRIX_H;
+  if ((int)cfg.w * cfg.h > MAXLEDS) { cfg.w = DEFAULT_MATRIX_W; cfg.h = DEFAULT_MATRIX_H; }
+  if (cfg.scrollMs < 10) cfg.scrollMs = 10;
+}
+
+void saveConfig() {
+  JsonDocument d;
+  d["w"] = cfg.w; d["h"] = cfg.h; d["serp"] = cfg.serpentine;
+  d["flipx"] = cfg.flipX; d["flipy"] = cfg.flipY; d["ord"] = cfg.colorOrder;
+  d["bri"] = cfg.brightness; d["mA"] = cfg.maxMa;
+  d["r"] = cfg.r; d["g"] = cfg.g; d["b"] = cfg.b; d["spd"] = cfg.scrollMs;
+  d["h24"] = cfg.h24; d["rbow"] = cfg.rainbow;
+  d["tz"] = cfg.tz; d["city"] = cfg.city; d["host"] = cfg.hostname; d["ota"] = cfg.otaPass;
+  File f = LittleFS.open("/config.json", "w");
+  if (f) { serializeJson(d, f); f.close(); }
+}
+
+void loadMessages() {
+  messages.clear();
+  File f = LittleFS.open("/messages.json", "r");
+  if (!f) return;
+  JsonDocument d;
+  if (!deserializeJson(d, f))
+    for (JsonVariant v : d.as<JsonArray>()) messages.push_back(String((const char*)v));
+  f.close();
+}
+void saveMessages() {
+  JsonDocument d;
+  JsonArray a = d.to<JsonArray>();
+  for (auto &m : messages) a.add(m);
+  File f = LittleFS.open("/messages.json", "w");
+  if (f) { serializeJson(d, f); f.close(); }
+}
+
+// ---------------------------------------------------------------------------
+// Matrice
+// ---------------------------------------------------------------------------
+int xyToIndex(int x, int y) {
+  if (cfg.flipX) x = cfg.w - 1 - x;
+  if (cfg.flipY) y = cfg.h - 1 - y;
+  if (x < 0 || x >= cfg.w || y < 0 || y >= cfg.h) return -1;
+  if (cfg.serpentine && (y & 1)) return y * cfg.w + (cfg.w - 1 - x);
+  return y * cfg.w + x;
+}
+
+void orderRGB(uint8_t r, uint8_t g, uint8_t b, uint8_t o[3]) {
+  switch (cfg.colorOrder) {
+    case 1: o[0]=r; o[1]=b; o[2]=g; break; // RBG
+    case 2: o[0]=g; o[1]=r; o[2]=b; break; // GRB
+    case 3: o[0]=g; o[1]=b; o[2]=r; break; // GBR
+    case 4: o[0]=b; o[1]=r; o[2]=g; break; // BRG
+    case 5: o[0]=b; o[1]=g; o[2]=r; break; // BGR
+    default: o[0]=r; o[1]=g; o[2]=b;       // RGB
+  }
+}
+
+void fbClear() { memset(fb, 0, sizeof(fb)); }
+
+void fbSet(int x, int y, uint8_t r, uint8_t g, uint8_t b) {
+  int i = xyToIndex(x, y);
+  if (i < 0 || i >= MAXLEDS) return;
+  uint8_t o[3]; orderRGB(r, g, b, o);
+  fb[i*3] = o[0]; fb[i*3+1] = o[1]; fb[i*3+2] = o[2];
+}
+
+// Applique luminosité + limite de courant, puis envoie au ruban.
+void fbFlush() {
+  int n = cfg.w * cfg.h;
+  // luminosité
+  uint32_t est = 0; // courant estimé en unités (somme des canaux * bri)
+  for (int i = 0; i < n*3; i++) est += (uint32_t)fb[i] * cfg.brightness / 255;
+  // 1 LED pleine blanche (3x255) ~ 60 mA => 1 unité canal ~ 60/765 mA
+  uint32_t estMa = est * 60 / 765;
+  uint16_t num = cfg.brightness, den = 255;
+  if (estMa > cfg.maxMa && estMa > 0) { num = num * cfg.maxMa / estMa; }
+  for (int i = 0; i < n; i++) {
+    uint8_t r = (uint16_t)fb[i*3]   * num / den;
+    uint8_t g = (uint16_t)fb[i*3+1] * num / den;
+    uint8_t b = (uint16_t)fb[i*3+2] * num / den;
+    strip.SetPixelColor(i, RgbColor(r, g, b));
+  }
+  strip.Show();
+}
+
+// ---------------------------------------------------------------------------
+// Icônes météo (colonnes, bit0 = haut, hauteur 7)
+// ---------------------------------------------------------------------------
+struct Icon { uint8_t w; uint8_t col[8]; };
+static const Icon IC_SUN   = {7, {0x08,0x2A,0x1C,0x77,0x1C,0x2A,0x08}};
+static const Icon IC_CLOUD = {7, {0x18,0x24,0x22,0x21,0x22,0x3C,0x00}};
+static const Icon IC_RAIN  = {7, {0x18,0x64,0x62,0x61,0x62,0x7C,0x00}};
+static const Icon IC_SNOW  = {7, {0x18,0x24,0x2A,0x61,0x2A,0x3C,0x00}};
+static const Icon IC_STORM = {7, {0x18,0x24,0x72,0x29,0x12,0x3C,0x00}};
+static const Icon IC_FOG   = {7, {0x2A,0x00,0x2A,0x00,0x2A,0x00,0x2A}};
+const Icon* wxIcon(int c) {
+  if (c < 0) return nullptr;
+  if (c <= 1) return &IC_SUN;
+  if (c <= 3) return &IC_CLOUD;
+  if (c == 45 || c == 48) return &IC_FOG;
+  if (c >= 71 && c <= 77) return &IC_SNOW;
+  if (c >= 95) return &IC_STORM;
+  if ((c >= 51 && c <= 67) || (c >= 80 && c <= 82)) return &IC_RAIN;
+  return &IC_CLOUD;
+}
+
+// ---------------------------------------------------------------------------
+// Construction du texte défilant
+// ---------------------------------------------------------------------------
+void pushBlank(int n) { while (n-- > 0) colBuf.push_back(0); }
+void pushText(const String &s) {
+  uint8_t g[5];
+  for (size_t i = 0; i < s.length(); i++) {
+    fontColumns(s[i], g);
+    for (int c = 0; c < 5; c++) colBuf.push_back(g[c]);
+    colBuf.push_back(0);
+  }
+}
+void pushIcon(const Icon *ic) { if (!ic) return; for (int c = 0; c < ic->w; c++) colBuf.push_back(ic->col[c]); pushBlank(1); }
+
+bool timeReady() { return time(nullptr) > 1700000000; }
+
+String clockString() {
+  if (!timeReady()) return "--:--";
+  time_t now = time(nullptr); struct tm *t = localtime(&now);
+  char b[8];
+  if (cfg.h24) snprintf(b, sizeof(b), "%02d:%02d", t->tm_hour, t->tm_min);
+  else { int h = t->tm_hour % 12; if (!h) h = 12; snprintf(b, sizeof(b), "%d:%02d", h, t->tm_min); }
+  return String(b);
+}
+String dateString() {
+  if (!timeReady()) return "";
+  static const char *J[] = {"DIM","LUN","MAR","MER","JEU","VEN","SAM"};
+  time_t now = time(nullptr); struct tm *t = localtime(&now);
+  char b[16]; snprintf(b, sizeof(b), "%s %02d/%02d", J[t->tm_wday % 7], t->tm_mday, t->tm_mon + 1);
+  return String(b);
+}
+
+void buildMarquee() {
+  colBuf.clear();
+  pushBlank(cfg.w);
+  pushText(clockString()); pushBlank(4);
+  String d = dateString(); if (d.length()) { pushText(d); pushBlank(4); }
+  if (!isnan(wxTemp)) {
+    pushIcon(wxIcon(wxCode));
+    char tb[12]; snprintf(tb, sizeof(tb), "%d\x7f""C", (int)lroundf(wxTemp));
+    pushText(String(tb)); pushBlank(4);
+  }
+  for (auto &m : messages) { pushText(m); pushBlank(4); }
+  pushBlank(cfg.w);
+  marqueeBuiltAt = millis();
+}
+
+void render() {
+  fbClear();
+  int total = colBuf.size();
+  if (total) {
+    int yoff = (cfg.h - 7) / 2; if (yoff < 0) yoff = 0;
+    for (int x = 0; x < cfg.w; x++) {
+      int src = scrollPos + x;
+      if (src < 0 || src >= total) continue;
+      uint8_t bits = colBuf[src];
+      uint8_t r = cfg.r, g = cfg.g, b = cfg.b;
+      if (cfg.rainbow) { RgbColor c = HslColor(((src * 6) % 360) / 360.0f, 1.0f, 0.5f); r = c.R; g = c.G; b = c.B; }
+      for (int row = 0; row < 7; row++) if (bits & (1 << row)) fbSet(x, row + yoff, r, g, b);
+    }
+  }
+  fbFlush();
+}
+
+// ---------------------------------------------------------------------------
+// Météo via Open-Meteo (HTTPS, sans clé)
+// ---------------------------------------------------------------------------
+bool httpsGet(const String &url, String &out) {
+  std::unique_ptr<BearSSL::WiFiClientSecure> tls(new BearSSL::WiFiClientSecure);
+  tls->setInsecure();
+  tls->setBufferSizes(2048, 512);
+  HTTPClient https;
+  if (!https.begin(*tls, url)) return false;
+  int code = https.GET();
+  bool ok = (code == 200);
+  if (ok) out = https.getString();
+  https.end();
+  return ok;
+}
+
+void geocodeCity() {
+  if (cfg.city.length() == 0 || WiFi.status() != WL_CONNECTED) return;
+  String body;
+  if (httpsGet("https://geocoding-api.open-meteo.com/v1/search?count=1&language=fr&name=" + urlEncode(cfg.city), body)) {
+    JsonDocument d;
+    if (!deserializeJson(d, body) && d["results"][0]) {
+      wxLat = d["results"][0]["latitude"].as<double>();
+      wxLon = d["results"][0]["longitude"].as<double>();
+      wxGeocoded = true;
+    }
+  }
+}
+
+void fetchWeather() {
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (!wxGeocoded) { geocodeCity(); if (!wxGeocoded) { wxLastFetch = millis(); return; } }
+  char url[160];
+  snprintf(url, sizeof(url),
+    "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,weather_code",
+    wxLat, wxLon);
+  String body;
+  if (httpsGet(url, body)) {
+    JsonDocument d;
+    if (!deserializeJson(d, body)) {
+      wxTemp = d["current"]["temperature_2m"].as<float>();
+      wxCode = d["current"]["weather_code"].as<int>();
+    }
+  }
+  wxLastFetch = millis();
+}
+
+// ---------------------------------------------------------------------------
+// Serveur web
+// ---------------------------------------------------------------------------
+static const char HTML_HEAD[] PROGMEM = R"H(<!DOCTYPE html><html lang="fr"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PixBleep</title><style>
+body{font-family:system-ui,sans-serif;max-width:560px;margin:auto;padding:12px;background:#111;color:#eee}
+a{color:#6cf}h1{font-size:1.4em}fieldset{border:1px solid #444;border-radius:8px;margin:10px 0}
+button,input,select{font-size:1em;padding:7px;margin:3px;border-radius:6px;border:1px solid #555;background:#222;color:#eee}
+button{cursor:pointer;background:#2a2a2a}input[type=range]{width:95%}.ok{color:#7d7}.warn{color:#f96}
+input[type=text]{width:95%}
+</style></head><body>)H";
+static const char HTML_NAV[] PROGMEM =
+  "<p><a href='/'>Accueil</a> · <a href='/config'>Réglages</a> · <a href='/update'>Mise à jour</a></p>";
+
+String page(const String &b) { String s = FPSTR(HTML_HEAD); s += FPSTR(HTML_NAV); s += b; s += "</body></html>"; return s; }
+
+bool authOk() {
+  if (cfg.otaPass.length() == 0) return true;
+  if (server.authenticate("admin", cfg.otaPass.c_str())) return true;
+  server.requestAuthentication(BASIC_AUTH, "PixBleep", "Authentification requise");
+  return false;
+}
+
+void handleRoot() {
+  String msgs;
+  for (size_t i = 0; i < messages.size(); i++)
+    msgs += "<li>" + messages[i] + " <a href='/api/delmsg?i=" + i + "'>✕</a></li>";
+  String b = "<h1>PixBleep</h1>"
+    "<fieldset><legend>Envoyer un message</legend>"
+    "<form method='post' action='/api/msg'>"
+    "<input type='text' name='t' maxlength='120' placeholder='Votre message…' autofocus>"
+    "<button type='submit'>Afficher</button></form>"
+    "<ul>" + (msgs.length() ? msgs : String("<li><i>aucun</i></li>")) + "</ul>"
+    "<form method='post' action='/api/clear'><button>Tout effacer</button></form></fieldset>"
+    "<fieldset><legend>Affichage</legend>"
+    "Luminosité<br><input type=range min=2 max=180 value='" + String(cfg.brightness) +
+      "' onchange=\"fetch('/api/set?bri='+this.value)\"><br>"
+    "Vitesse<br><input type=range min=10 max=90 value='" + String(cfg.scrollMs) +
+      "' onchange=\"fetch('/api/set?spd='+this.value)\"><br>"
+    "<label><input type=checkbox " + (cfg.rainbow ? "checked" : "") +
+      " onchange=\"fetch('/api/set?rbow='+(this.checked?1:0))\"> Arc-en-ciel</label></fieldset>"
+    "<p>Firmware " + FW_VERSION + " · " + cfg.hostname + ".local · " +
+      (isnan(wxTemp) ? String("météo —") : String((int)lroundf(wxTemp)) + "°C") + "</p>";
+  server.send(200, "text/html; charset=utf-8", page(b));
+}
+
+void handleMsg() {
+  String t = server.arg("t"); t.trim();
+  if (t.length()) { messages.push_back(t); if (messages.size() > 16) messages.erase(messages.begin()); saveMessages(); buildMarquee(); scrollPos = 0; }
+  server.sendHeader("Location", "/"); server.send(303);
+}
+void handleDelMsg() {
+  int i = server.arg("i").toInt();
+  if (i >= 0 && i < (int)messages.size()) { messages.erase(messages.begin() + i); saveMessages(); buildMarquee(); }
+  server.sendHeader("Location", "/"); server.send(303);
+}
+void handleClear() { messages.clear(); saveMessages(); buildMarquee(); server.sendHeader("Location", "/"); server.send(303); }
+
+void handleApiSet() {
+  if (server.hasArg("bri")) cfg.brightness = constrain(server.arg("bri").toInt(), 1, 220);
+  if (server.hasArg("spd")) cfg.scrollMs = constrain(server.arg("spd").toInt(), 10, 120);
+  if (server.hasArg("rbow")) cfg.rainbow = server.arg("rbow").toInt() != 0;
+  saveConfig();
+  server.send(200, "application/json", "{\"ok\":true}");
+}
+
+String opt(int v, int cur, const char *label) {
+  return "<option value='" + String(v) + "'" + (v == cur ? " selected" : "") + ">" + label + "</option>";
+}
+
+void handleConfigGet() {
+  if (!authOk()) return;
+  String ord; const char *names[] = {"RGB","RBG","GRB","GBR","BRG","BGR"};
+  for (int i = 0; i < 6; i++) ord += opt(i, cfg.colorOrder, names[i]);
+  String b = "<h1>Réglages</h1><form method='post' action='/config'>"
+    "<fieldset><legend>Matrice</legend>"
+    "Largeur <input name='w' type=number min=1 max=60 value='" + String(cfg.w) + "'> "
+    "Hauteur <input name='h' type=number min=1 max=20 value='" + String(cfg.h) + "'><br>"
+    "<small>Le fil DATA du ruban va sur la broche RX (fixe sur cette carte).</small><br>"
+    "Ordre couleurs <select name='ord'>" + ord + "</select><br>"
+    "Courant max (mA) <input name='mA' type=number min=100 max=3000 value='" + String(cfg.maxMa) + "'><br>"
+    "<label><input type=checkbox name='serp' " + (cfg.serpentine ? "checked" : "") + "> Serpentin (zigzag)</label><br>"
+    "<label><input type=checkbox name='flipx' " + (cfg.flipX ? "checked" : "") + "> Miroir horizontal</label> "
+    "<label><input type=checkbox name='flipy' " + (cfg.flipY ? "checked" : "") + "> Miroir vertical</label>"
+    "</fieldset>"
+    "<fieldset><legend>Heure & météo</legend>"
+    "<label><input type=checkbox name='h24' " + (cfg.h24 ? "checked" : "") + "> Format 24 h</label><br>"
+    "Fuseau (POSIX) <input name='tz' type=text value='" + cfg.tz + "'><br>"
+    "Ville météo <input name='city' type=text value='" + cfg.city + "'></fieldset>"
+    "<fieldset><legend>Réseau</legend>"
+    "Nom d'hôte <input name='host' type=text value='" + cfg.hostname + "'><br>"
+    "Mot de passe (admin/OTA) <input name='ota' type=password placeholder='inchangé'></fieldset>"
+    "<button type=submit>Enregistrer et redémarrer</button></form>"
+    "<form method='post' action='/reset-wifi' onsubmit=\"return confirm('Effacer le Wi-Fi ?')\">"
+    "<button>Effacer le Wi-Fi</button></form>";
+  server.send(200, "text/html; charset=utf-8", page(b));
+}
+
+void handleConfigPost() {
+  if (!authOk()) return;
+  cfg.w = constrain(server.arg("w").toInt(), 1, 60);
+  cfg.h = constrain(server.arg("h").toInt(), 1, 20);
+  cfg.colorOrder = constrain(server.arg("ord").toInt(), 0, 5);
+  cfg.maxMa = constrain(server.arg("mA").toInt(), 100, 3000);
+  cfg.serpentine = server.hasArg("serp");
+  cfg.flipX = server.hasArg("flipx"); cfg.flipY = server.hasArg("flipy");
+  cfg.h24 = server.hasArg("h24");
+  String tz = server.arg("tz"); tz.trim(); if (tz.length()) cfg.tz = tz;
+  cfg.city = server.arg("city"); cfg.city.trim();
+  String h = server.arg("host"); h.trim(); if (h.length() && h.length() < 32) cfg.hostname = h;
+  if (server.arg("ota").length()) cfg.otaPass = server.arg("ota");
+  saveConfig();
+  server.send(200, "text/html; charset=utf-8",
+    page("<p class='ok'>Enregistré. Redémarrage…</p><script>setTimeout(()=>location='/',6000)</script>"));
+  delay(400); ESP.restart();
+}
+
+void handleUpdatePage() {
+  if (!authOk()) return;
+  server.send(200, "text/html; charset=utf-8", page(
+    "<h1>Mise à jour</h1><p>Version " + String(FW_VERSION) + ". Fichier "
+    "<code>.pio/build/d1_mini/firmware.bin</code></p>"
+    "<form method='post' action='/update' enctype='multipart/form-data'>"
+    "<input type=file name=fw accept='.bin'><button>Envoyer</button></form>"));
+}
+
+#include "app_api.h"
+
+void startServer() {
+  if (serverStarted) return;
+  registerAppRoutes();   // web app sur "/", API JSON, mises à jour
+  server.on("/api/msg", HTTP_POST, handleMsg);
+  server.on("/api/delmsg", HTTP_GET, handleDelMsg);
+  server.on("/api/clear", HTTP_POST, handleClear);
+  server.on("/api/set", HTTP_GET, handleApiSet);
+  server.on("/api/state", HTTP_GET, [] {
+    String j = "{\"version\":\"" + String(FW_VERSION) + "\",\"temp\":" +
+      (isnan(wxTemp) ? "null" : String(wxTemp, 1)) + ",\"code\":" + String(wxCode) +
+      ",\"messages\":" + String(messages.size()) + ",\"rssi\":" + String(WiFi.RSSI()) + "}";
+    server.send(200, "application/json", j);
+  });
+  server.on("/config", HTTP_GET, handleConfigGet);
+  server.on("/config", HTTP_POST, handleConfigPost);
+  server.on("/reset-wifi", HTTP_POST, [] {
+    if (!authOk()) return;
+    server.send(200, "text/html; charset=utf-8", page("<p>Wi-Fi effacé. Reconnectez-vous au point d'accès PixBleep-xxxx.</p>"));
+    delay(400); wm.resetSettings(); ESP.restart();
+  });
+  server.on("/update", HTTP_GET, handleUpdatePage);
+  server.on("/update", HTTP_POST,
+    [] {
+      if (!authOk()) return;
+      bool ok = !Update.hasError();
+      server.send(200, "text/html; charset=utf-8", page(ok
+        ? "<p class='ok'>Réussi, redémarrage…</p><script>setTimeout(()=>location='/',9000)</script>"
+        : String("<p class='warn'>Échec : ") + Update.getErrorString() + "</p>"));
+      if (ok) { delay(400); ESP.restart(); }
+    },
+    [] {
+      HTTPUpload &up = server.upload();
+      if (up.status == UPLOAD_FILE_START) {
+        if (cfg.otaPass.length() && !server.authenticate("admin", cfg.otaPass.c_str())) return;
+        strip.ClearTo(RgbColor(0)); strip.Show();
+        uint32_t maxS = (ESP.getFreeSketchSpace() - 0x1000) & 0xFFFFF000;
+        Update.begin(maxS);
+      } else if (up.status == UPLOAD_FILE_WRITE) {
+        Update.write(up.buf, up.currentSize);
+      } else if (up.status == UPLOAD_FILE_END) {
+        Update.end(true);
+      } else if (up.status == UPLOAD_FILE_ABORTED) { Update.end(); }
+      yield();
+    });
+  server.onNotFound([] { server.send(404, "text/plain", "Introuvable"); });
+  server.begin();
+  serverStarted = true;
+}
+
+void startOta() {
+  if (otaStarted) return;
+  ArduinoOTA.setHostname(cfg.hostname.c_str());
+  if (cfg.otaPass.length()) ArduinoOTA.setPassword(cfg.otaPass.c_str());
+  ArduinoOTA.onStart([] { strip.ClearTo(RgbColor(0)); strip.Show(); });
+  ArduinoOTA.begin();
+  otaStarted = true;
+}
+
+// ---------------------------------------------------------------------------
+void setup() {
+  Serial.begin(115200);
+  delay(150);
+  Serial.printf("\nPixBleep %s (ESP8266)\n", FW_VERSION);
+  LittleFS.begin();
+  loadConfig();
+  loadMessages();
+
+  strip.Begin();
+  strip.ClearTo(RgbColor(0));
+  strip.Show();
+
+  WiFi.hostname(cfg.hostname.c_str());
+  WiFi.mode(WIFI_STA);
+  char ap[32];
+  snprintf(ap, sizeof(ap), "PixBleep-%06x", ESP.getChipId());
+  wm.setConfigPortalBlocking(false);
+  wm.setConnectTimeout(20);
+  wm.setAPCallback([](WiFiManager *) { portalActive = true; });
+  wm.setSaveConfigCallback([] { portalActive = false; });
+  wm.autoConnect(ap);
+
+  configTime(cfg.tz.c_str(), "pool.ntp.org", "time.nist.gov");
+  buildMarquee();
+}
+
+void loop() {
+  wm.process();
+  if (WiFi.status() == WL_CONNECTED) {
+    if (wm.getConfigPortalActive()) wm.stopConfigPortal();
+    portalActive = false;
+    if (!otaStarted) { startOta(); MDNS.begin(cfg.hostname.c_str()); MDNS.addService("http", "tcp", 80); }
+    startServer();
+    if (wxLastFetch == 0 || millis() - wxLastFetch > 900000UL) fetchWeather();
+    updLoop();
+  }
+  if (otaStarted) { ArduinoOTA.handle(); MDNS.update(); }
+  if (serverStarted) server.handleClient();
+
+  if (millis() - marqueeBuiltAt > 60000UL) { int keep = scrollPos; buildMarquee(); if (keep < (int)colBuf.size()) scrollPos = keep; }
+
+  uint32_t now = millis();
+  if (now - lastStep >= cfg.scrollMs) {
+    lastStep = now;
+    render();
+    scrollPos++;
+    if (scrollPos >= (int)colBuf.size()) { scrollPos = 0; buildMarquee(); }
+  }
+}
+
+String urlEncode(const String &s) {
+  String o; char c;
+  for (size_t i = 0; i < s.length(); i++) {
+    c = s[i];
+    if (isalnum((unsigned char)c)) o += c;
+    else { char b[4]; snprintf(b, sizeof(b), "%%%02X", (uint8_t)c); o += b; }
+  }
+  return o;
+}

@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0d0f14">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="PixBleep">
+<title>PixBleep</title>
+<style>
+:root{--bg:#0d0f14;--card:#171a22;--line:#262b36;--txt:#eef1f6;--mut:#8a93a6;--acc:#38bdf8;--ok:#4ade80;--warn:#fb923c}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--txt);-webkit-tap-highlight-color:transparent}
+main{max-width:520px;margin:auto;padding:16px 14px 40px}
+header{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+h1{font-size:1.5em;margin:0;letter-spacing:.5px}
+h1 span{color:var(--acc)}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--mut);display:inline-block;margin-right:6px}
+.dot.on{background:var(--ok)}
+.st{color:var(--mut);font-size:.9em}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+.card h2{font-size:1em;margin:0 0 10px;color:var(--mut);font-weight:600}
+.big{display:flex;gap:18px;align-items:baseline}
+.big b{font-size:2.2em}
+textarea,input[type=text]{width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:#0f1218;color:var(--txt);font-size:1.05em;font-family:inherit}
+textarea{resize:none;height:70px}
+button{font:inherit;padding:11px 14px;border-radius:10px;border:0;background:var(--acc);color:#04121c;font-weight:600;cursor:pointer}
+button.sec{background:#262b36;color:var(--txt)}
+button:disabled{opacity:.5}
+.row{display:flex;gap:8px;align-items:center;margin-top:8px}
+.row>*{flex:1}
+ul{list-style:none;margin:10px 0 0;padding:0}
+li{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-top:1px solid var(--line)}
+li button{flex:0;padding:6px 10px;background:#2a1a1a;color:#f87171}
+label{display:block;margin:10px 0 4px}
+input[type=range]{width:100%}
+input[type=color]{width:56px;height:40px;border:0;background:none;padding:0}
+.sw{display:flex;justify-content:space-between;align-items:center;margin-top:10px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.chips button{flex:0 0 auto;padding:6px 10px;background:#262b36;color:var(--txt);font-weight:500}
+.ok{color:var(--ok)}.warn{color:var(--warn)}
+small,.mut{color:var(--mut)}
+a{color:var(--acc)}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#262b36;padding:10px 16px;border-radius:10px;opacity:0;transition:.3s;pointer-events:none}
+#toast.show{opacity:1}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Pix<span>Bleep</span></h1>
+    <div class="st"><span class="dot" id="dot"></span><span id="conn">…</span></div>
+  </header>
+
+  <section class="card">
+    <div class="big"><b id="clock">--:--</b><span id="wx" class="mut">météo…</span></div>
+  </section>
+
+  <section class="card">
+    <h2>Envoyer un message</h2>
+    <textarea id="msg" maxlength="120" placeholder="Écrivez votre message…"></textarea>
+    <div class="chips" id="chips"></div>
+    <div class="row"><button id="send">Afficher sur le PixBleep</button></div>
+    <ul id="list"></ul>
+    <div class="row"><button class="sec" id="clear">Effacer tous les messages</button></div>
+  </section>
+
+  <section class="card">
+    <h2>Affichage</h2>
+    <label>Luminosité</label><input type="range" id="bri" min="2" max="180">
+    <label>Vitesse de défilement</label><input type="range" id="spd" min="10" max="90">
+    <div class="sw"><span>Couleur du texte</span><input type="color" id="color"></div>
+    <div class="sw"><span>Arc-en-ciel</span><input type="checkbox" id="rbow"></div>
+    <div class="sw"><span>Heure sur 24 h</span><input type="checkbox" id="h24"></div>
+  </section>
+
+  <section class="card">
+    <h2>Météo</h2>
+    <label>Ville</label>
+    <div class="row"><input type="text" id="city" placeholder="Ex. : Rennes"><button class="sec" id="saveCity" style="flex:0 0 auto">OK</button></div>
+  </section>
+
+  <section class="card">
+    <h2>Mise à jour</h2>
+    <div id="ver" class="mut">…</div>
+    <div class="row">
+      <button class="sec" id="check">Rechercher une mise à jour</button>
+      <button id="install" style="display:none">Installer</button>
+    </div>
+  </section>
+
+  <p class="mut" style="text-align:center">
+    <span id="addr"></span><br>
+    <a href="/config">Réglages avancés</a> · <a href="/update">Mise à jour manuelle</a>
+  </p>
+</main>
+<div id="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+let info = null, busy = false;
+
+function toast(t){ const e=$('toast'); e.textContent=t; e.classList.add('show'); clearTimeout(e._t); e._t=setTimeout(()=>e.classList.remove('show'),2200); }
+
+async function post(url, data){
+  const r = await fetch(url, {method:'POST', body:new URLSearchParams(data||{})});
+  if (r.status === 401) { toast('Mot de passe requis'); throw new Error('auth'); }
+  return r.headers.get('content-type')?.includes('json') ? r.json() : null;
+}
+
+const WX = c => c<0?'':c<=1?'☀️':c<=3?'⛅':(c==45||c==48)?'🌫️':(c>=71&&c<=77)?'❄️':c>=95?'⛈️':((c>=51&&c<=67)||(c>=80&&c<=82))?'🌧️':'☁️';
+const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function render(d){
+  info = d;
+  $('dot').classList.add('on'); $('conn').textContent = 'connecté';
+  $('clock').textContent = d.clock;
+  $('wx').textContent = d.temp == null ? 'météo indisponible' : `${WX(d.wcode)} ${Math.round(d.temp)} °C à ${d.city}`;
+  $('list').innerHTML = d.messages.length
+    ? d.messages.map((m,i)=>`<li><span>${esc(m)}</span><button data-i="${i}">✕</button></li>`).join('')
+    : '<li class="mut">Aucun message pour l\'instant</li>';
+  if (!busy) {
+    $('bri').value = d.bri; $('spd').value = 100 - d.spd; $('color').value = d.color;
+    $('rbow').checked = d.rbow; $('h24').checked = d.h24;
+    if (document.activeElement !== $('city')) $('city').value = d.city;
+  }
+  const u = d.update;
+  $('ver').innerHTML = `Version ${d.version}` + (u.available
+      ? ` · <span class="warn">nouvelle version ${esc(u.latest)} disponible</span>`
+      : u.checked && !u.error ? ' · <span class="ok">à jour</span>' : '')
+    + (u.error ? `<br><small>${esc(u.error)}</small>` : '');
+  $('install').style.display = u.available ? '' : 'none';
+  $('addr').textContent = `${d.name} · http://${d.host} · http://${d.ip}`;
+}
+
+async function refresh(){
+  try { render(await (await fetch('/api/info')).json()); }
+  catch(e){ $('dot').classList.remove('on'); $('conn').textContent = 'hors ligne'; }
+}
+
+$('send').onclick = async () => {
+  const t = $('msg').value.trim(); if (!t) return;
+  await post('/api/message', {t}); $('msg').value=''; toast('Message envoyé'); refresh();
+};
+$('msg').addEventListener('keydown', e => { if (e.key==='Enter' && !e.shiftKey){ e.preventDefault(); $('send').click(); } });
+$('list').onclick = async e => { const i = e.target.dataset.i; if (i===undefined) return; await post('/api/message/delete',{i}); refresh(); };
+$('clear').onclick = async () => { if (!confirm('Effacer tous les messages ?')) return; await post('/api/message/clear'); refresh(); };
+
+['Bonjour !','Joyeux anniversaire','À table !','Bonne nuit','Je t\'aime'].forEach(t=>{
+  const b=document.createElement('button'); b.textContent=t; b.onclick=()=>{ $('msg').value=t; $('msg').focus(); }; $('chips').appendChild(b);
+});
+
+let deb;
+function setting(k, v){ busy = true; clearTimeout(deb); deb = setTimeout(async()=>{ await post('/api/settings', {[k]:v}); busy=false; }, 250); }
+$('bri').oninput   = e => setting('bri', e.target.value);
+$('spd').oninput   = e => setting('spd', 100 - e.target.value);
+$('color').oninput = e => setting('color', e.target.value);
+$('rbow').onchange = e => setting('rbow', e.target.checked ? 1 : 0);
+$('h24').onchange  = e => setting('h24', e.target.checked ? 1 : 0);
+$('saveCity').onclick = async () => { await post('/api/settings', {city:$('city').value}); toast('Ville enregistrée, météo dans un instant'); setTimeout(refresh, 4000); };
+
+$('check').onclick = async () => {
+  $('check').disabled = true; $('check').textContent = 'Recherche…';
+  try { render(await post('/api/update/check')); } finally { $('check').disabled=false; $('check').textContent='Rechercher une mise à jour'; }
+};
+$('install').onclick = async () => {
+  if (!confirm(`Installer la version ${info.update.latest} ? Le PixBleep va redémarrer (environ 1 minute).`)) return;
+  await post('/api/update/run'); toast('Installation en cours…');
+  $('ver').textContent = 'Installation… ne débranchez pas le PixBleep.';
+  setTimeout(()=>location.reload(), 70000);
+};
+
+refresh(); setInterval(refresh, 10000);
+</script>
+</body>
+</html>

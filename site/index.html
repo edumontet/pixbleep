@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="fr"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0d0f14">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="PixBleep">
+<link rel="manifest" href="manifest.webmanifest">
+<title>PixBleep</title>
+<style>
+body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#0d0f14;color:#eef1f6}
+main{max-width:480px;margin:auto;padding:24px 16px}
+h1 span{color:#38bdf8}.card{background:#171a22;border:1px solid #262b36;border-radius:14px;padding:16px;margin:12px 0}
+a.btn{display:block;text-align:center;padding:14px;border-radius:10px;background:#38bdf8;color:#04121c;font-weight:700;text-decoration:none;margin-top:10px}
+a.sec{background:#262b36;color:#eef1f6}.mut{color:#8a93a6}input{width:100%;padding:12px;border-radius:10px;border:1px solid #262b36;background:#0f1218;color:#eef1f6;font-size:1em;box-sizing:border-box}
+ol{padding-left:20px;line-height:1.6}
+</style></head><body><main>
+<h1>Pix<span>Bleep</span></h1>
+<div id="devs"></div>
+<div class="card">
+  <b>Ajouter un PixBleep</b>
+  <p class="mut">Tapez l'adresse affichée par le PixBleep après sa connexion au Wi-Fi (elle défile aussi sur les LED).</p>
+  <input id="ip" placeholder="ex. 192.168.1.42 ou pixbleep-a1b2c3.local" autocapitalize="off">
+  <a class="btn" href="#" id="add">Ouvrir</a>
+</div>
+<div class="card mut">
+  <b style="color:#eef1f6">Première installation</b>
+  <ol>
+    <li>Branchez le PixBleep.</li>
+    <li>Sur le téléphone, connectez-vous au Wi-Fi <b>PixBleep-xxxxxx</b>.</li>
+    <li>Choisissez votre Wi-Fi et tapez son mot de passe.</li>
+    <li>Revenez sur votre Wi-Fi habituel et touchez le lien affiché.</li>
+  </ol>
+  Astuce : ajoutez cette page à l'écran d'accueil pour retrouver vos PixBleep.
+</div>
+<p class="mut" id="fw"></p>
+</main>
+<script>
+const KEY='pixbleep.devices';
+const load=()=>{try{return JSON.parse(localStorage.getItem(KEY))||{}}catch(e){return{}}};
+const save=d=>localStorage.setItem(KEY,JSON.stringify(d));
+const url=a=>'http://'+a.replace(/^https?:\/\//,'').replace(/\/$/,'')+'/';
+function addDev(name, ip, host){ const d=load(); d[name||host||ip]={ip,host,t:Date.now()}; save(d); }
+function show(){
+  const d=load(), k=Object.keys(d).sort((a,b)=>d[b].t-d[a].t);
+  document.getElementById('devs').innerHTML=k.map(n=>{const x=d[n];return `<div class="card"><b>${n}</b>
+   ${x.ip?`<a class="btn" href="${url(x.ip)}">Ouvrir (${x.ip})</a>`:''}
+   ${x.host?`<a class="btn sec" href="${url(x.host)}">${x.host}</a>`:''}</div>`}).join('');
+}
+const q=new URLSearchParams(location.search);
+if(q.get('ip')||q.get('host')){
+  addDev(q.get('name'), q.get('ip'), q.get('host'));
+  history.replaceState(null,'',location.pathname);
+}
+document.getElementById('add').onclick=e=>{e.preventDefault();const v=document.getElementById('ip').value.trim();if(!v)return;
+  const isHost=/[a-z]/i.test(v); addDev(v.replace('.local',''), isHost?'':v, isHost?v:''); location.href=url(v);};
+show();
+fetch('firmware/manifest.json').then(r=>r.json()).then(m=>document.getElementById('fw').textContent='Dernier firmware : '+m.version).catch(()=>{});
+</script></body></html>

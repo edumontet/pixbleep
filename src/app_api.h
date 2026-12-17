@@ -1,0 +1,116 @@
+// Web app PixBleep (webapp/index.html, compressée dans webapp_gz.h au moment
+// de la compilation par tools/embed_webapp.py) + son API JSON.
+// À inclure dans main.cpp juste avant startServer().
+#pragma once
+#include "webapp_gz.h"
+#include "gh_update.h"
+
+String jsonEscape(const String &s) {
+  String o; o.reserve(s.length() + 8);
+  for (size_t i = 0; i < s.length(); i++) {
+    char c = s[i];
+    if (c == '"' || c == '\\') { o += '\\'; o += c; }
+    else if ((uint8_t)c < 0x20) o += ' ';
+    else o += c;
+  }
+  return o;
+}
+
+void sendJsonOk() { server.send(200, "application/json", "{\"ok\":true}"); }
+
+void handleAppIndex() {
+  server.sendHeader("Content-Encoding", "gzip");
+  server.sendHeader("Cache-Control", "no-cache");
+  server.send_P(200, "text/html; charset=utf-8", (PGM_P)WEBAPP_GZ, WEBAPP_GZ_LEN);
+}
+
+void handleAppInfo() {
+  JsonDocument d;
+  d["name"]    = cfg.hostname;
+  d["host"]    = cfg.hostname + ".local";
+  d["ip"]      = WiFi.localIP().toString();
+  d["ssid"]    = WiFi.SSID();
+  d["rssi"]    = WiFi.RSSI();
+  d["version"] = FW_VERSION;
+  d["build"]   = FW_BUILD;
+  d["clock"]   = clockString();
+  d["city"]    = cfg.city;
+  if (isnan(wxTemp)) d["temp"] = nullptr; else d["temp"] = wxTemp;
+  d["wcode"]   = wxCode;
+  d["bri"]     = cfg.brightness;
+  d["spd"]     = cfg.scrollMs;
+  d["rbow"]    = cfg.rainbow;
+  d["h24"]     = cfg.h24;
+  char col[8]; snprintf(col, sizeof(col), "#%02x%02x%02x", cfg.r, cfg.g, cfg.b);
+  d["color"]   = col;
+  JsonArray m = d["messages"].to<JsonArray>();
+  for (auto &s : messages) m.add(s);
+  JsonObject u = d["update"].to<JsonObject>();
+  u["checked"]   = upd.checkedOnce;
+  u["latest"]    = upd.latestVersion;
+  u["available"] = upd.latestBuild > FW_BUILD;
+  u["error"]     = upd.lastError;
+  String out; serializeJson(d, out);
+  server.send(200, "application/json", out);
+}
+
+void handleAppMessage() {
+  String t = server.arg("t"); t.trim();
+  if (!t.length()) { server.send(400, "application/json", "{\"ok\":false}"); return; }
+  if (t.length() > 120) t = t.substring(0, 120);
+  messages.push_back(t);
+  if (messages.size() > 16) messages.erase(messages.begin());
+  saveMessages(); buildMarquee(); scrollPos = 0;
+  sendJsonOk();
+}
+
+void handleAppDelete() {
+  int i = server.arg("i").toInt();
+  if (i >= 0 && i < (int)messages.size()) { messages.erase(messages.begin() + i); saveMessages(); buildMarquee(); }
+  sendJsonOk();
+}
+
+void handleAppClear() { messages.clear(); saveMessages(); buildMarquee(); sendJsonOk(); }
+
+void handleAppSettings() {
+  if (server.hasArg("bri"))  cfg.brightness = constrain(server.arg("bri").toInt(), 1, 220);
+  if (server.hasArg("spd"))  cfg.scrollMs   = constrain(server.arg("spd").toInt(), 10, 120);
+  if (server.hasArg("rbow")) cfg.rainbow    = server.arg("rbow").toInt() != 0;
+  if (server.hasArg("h24"))  cfg.h24        = server.arg("h24").toInt() != 0;
+  if (server.hasArg("color")) {
+    String c = server.arg("color"); c.replace("#", "");
+    if (c.length() == 6) {
+      long v = strtol(c.c_str(), nullptr, 16);
+      cfg.r = (v >> 16) & 0xFF; cfg.g = (v >> 8) & 0xFF; cfg.b = v & 0xFF;
+    }
+  }
+  if (server.hasArg("city")) {
+    String c = server.arg("city"); c.trim();
+    if (c.length() && c != cfg.city) { cfg.city = c; wxGeocoded = false; wxLastFetch = 0; wxTemp = NAN; }
+  }
+  saveConfig(); buildMarquee();
+  sendJsonOk();
+}
+
+void handleAppUpdateCheck() {
+  updCheck();
+  handleAppInfo();
+}
+
+void handleAppUpdateRun() {
+  if (!authOk()) return;
+  upd.runRequested = true;   // lancé depuis loop(), après avoir répondu
+  sendJsonOk();
+}
+
+void registerAppRoutes() {
+  server.on("/",                  HTTP_GET,  handleAppIndex);
+  server.on("/simple",            HTTP_GET,  handleRoot);   // ancienne page, sans JavaScript
+  server.on("/api/info",          HTTP_GET,  handleAppInfo);
+  server.on("/api/message",       HTTP_POST, handleAppMessage);
+  server.on("/api/message/delete",HTTP_POST, handleAppDelete);
+  server.on("/api/message/clear", HTTP_POST, handleAppClear);
+  server.on("/api/settings",      HTTP_POST, handleAppSettings);
+  server.on("/api/update/check",  HTTP_POST, handleAppUpdateCheck);
+  server.on("/api/update/run",    HTTP_POST, handleAppUpdateRun);
+}

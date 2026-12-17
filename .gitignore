@@ -1,0 +1,4 @@
+.pio/
+.vscode/
+src/webapp_gz.h
+_site/

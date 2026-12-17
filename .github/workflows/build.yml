@@ -1,0 +1,67 @@
+# À chaque push sur main : compile le firmware, puis publie sur GitHub Pages
+#   - la page « lanceur » (site/)
+#   - firmware/manifest.json + firmware/pixbleep-d1mini.bin
+# Les PixBleep lisent ce manifeste au démarrage et toutes les 6 h,
+# et s'installent tout seuls la nouvelle version.
+name: Firmware
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ hashFiles('platformio.ini') }}
+      - run: pip install platformio
+      - name: Compiler
+        env:
+          PLATFORMIO_BUILD_FLAGS: -DFW_BUILD=${{ github.run_number }}
+        run: pio run -e d1_mini
+      - name: Préparer le site
+        run: |
+          mkdir -p _site/firmware
+          cp -r site/. _site/
+          cp .pio/build/d1_mini/firmware.bin _site/firmware/pixbleep-d1mini.bin
+          cat > _site/firmware/manifest.json <<JSON
+          {"version":"1.1.${{ github.run_number }}","build":${{ github.run_number }},"bin":"pixbleep-d1mini.bin","commit":"${GITHUB_SHA::7}","date":"$(date -u +%FT%TZ)"}
+          JSON
+          cat _site/firmware/manifest.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pixbleep-d1mini-1.1.${{ github.run_number }}
+          path: _site/firmware/
+      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
