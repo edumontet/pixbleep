@@ -74,7 +74,8 @@ struct Config {
   uint8_t scrollMs;
   bool    h24, rainbow;
   String  tz, city, hostname, otaPass;
-  uint8_t mode;         // 0 = défilement, 1 = heure fixe, 2 = heure fixe + infos
+  uint8_t mode;         // 0 = défilement, 1 = heure fixe, 2 = heure fixe + infos, 3 = écrans fixes
+  uint8_t pageSec;      // mode 3 : durée de chaque écran (s)
   uint8_t info;         // infos affichées (bits INF_*)
   uint8_t every;        // mode 2 : infos toutes les N minutes
   bool    multi;        // une couleur par info
@@ -128,7 +129,7 @@ void setDefaults() {
   cfg.tz = "CET-1CEST,M3.5.0,M10.5.0/3"; cfg.city = "Rennes";
   char hn[24]; snprintf(hn, sizeof(hn), "pixbleep-%06x", ESP.getChipId()); cfg.hostname = hn;
   cfg.otaPass = DEFAULT_OTA_PASS;
-  cfg.mode = 2; cfg.info = 0x3F; cfg.every = 1; cfg.multi = true;
+  cfg.mode = 2; cfg.pageSec = 5; cfg.info = 0x7F; cfg.every = 1; cfg.multi = true;
   cfg.port = "Saint-Malo"; cfg.portLat = 48.6493f; cfg.portLon = -2.0257f;
 }
 
@@ -151,7 +152,8 @@ void loadConfig() {
     cfg.city = (const char*)(d["city"] | cfg.city.c_str());
     cfg.hostname = (const char*)(d["host"] | cfg.hostname.c_str());
     cfg.otaPass = (const char*)(d["ota"] | cfg.otaPass.c_str());
-    cfg.mode = d["mode"] | cfg.mode; cfg.info = d["info"] | cfg.info;
+    cfg.mode = d["mode"] | cfg.mode; cfg.info = d["info"] | cfg.info; cfg.pageSec = d["psec"] | cfg.pageSec;
+    if ((d["cv"] | 0) < 2) { cfg.h24 = true; cfg.info |= 0x40; }   // passage en 24 h, nouvelle info « dans 20 min »
     cfg.every = d["every"] | cfg.every; cfg.multi = d["multi"] | cfg.multi;
     cfg.port = (const char*)(d["port"] | cfg.port.c_str());
     cfg.portLat = d["plat"] | cfg.portLat; cfg.portLon = d["plon"] | cfg.portLon;
@@ -161,7 +163,8 @@ void loadConfig() {
   if (cfg.h < 1 || cfg.h > 20) cfg.h = DEFAULT_MATRIX_H;
   if ((int)cfg.w * cfg.h > MAXLEDS) { cfg.w = DEFAULT_MATRIX_W; cfg.h = DEFAULT_MATRIX_H; }
   if (cfg.scrollMs < 10) cfg.scrollMs = 10;
-  if (cfg.mode > 2) cfg.mode = 2;
+  if (cfg.mode > 3) cfg.mode = 2;
+  if (cfg.pageSec < 2 || cfg.pageSec > 60) cfg.pageSec = 5;
   if (cfg.every < 1 || cfg.every > 60) cfg.every = 1;
 }
 
@@ -173,6 +176,7 @@ void saveConfig() {
   d["r"] = cfg.r; d["g"] = cfg.g; d["b"] = cfg.b; d["spd"] = cfg.scrollMs;
   d["h24"] = cfg.h24; d["rbow"] = cfg.rainbow;
   d["tz"] = cfg.tz; d["city"] = cfg.city; d["host"] = cfg.hostname; d["ota"] = cfg.otaPass;
+  d["cv"] = 2; d["psec"] = cfg.pageSec;
   d["mode"] = cfg.mode; d["info"] = cfg.info; d["every"] = cfg.every; d["multi"] = cfg.multi;
   d["port"] = cfg.port; d["plat"] = cfg.portLat; d["plon"] = cfg.portLon;
   File f = LittleFS.open("/config.json", "w");
@@ -363,7 +367,8 @@ void fetchWeather() {
   char url[300];
   snprintf(url, sizeof(url),
     "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,weather_code"
-    "&daily=temperature_2m_max,temperature_2m_min&past_days=1&forecast_days=2&timezone=auto",
+    "&daily=temperature_2m_max,temperature_2m_min,weather_code&past_days=1&forecast_days=2&timezone=auto"
+    "&minutely_15=weather_code,precipitation&forecast_minutely_15=4&timeformat=unixtime",
     wxLat, wxLon);
   String body;
   if (httpsGet(url, body)) {
@@ -374,6 +379,14 @@ void fetchWeather() {
       JsonArray mx = d["daily"]["temperature_2m_max"], mn = d["daily"]["temperature_2m_min"];
       if (mx.size() >= 3 && mn.size() >= 3) {
         tYmax = mx[0] | NAN; tYmin = mn[0] | NAN; tTmax = mx[2] | NAN; tTmin = mn[2] | NAN;
+      }
+      tCode = d["daily"]["weather_code"][2] | -1;
+      // créneau de 15 min le plus proche de « maintenant + 20 min »
+      JsonArray qt = d["minutely_15"]["time"], qc = d["minutely_15"]["weather_code"], qp = d["minutely_15"]["precipitation"];
+      long target = (long)time(nullptr) + 1200, best = 1L << 30;
+      for (size_t i = 0; i < qt.size(); i++) {
+        long dt = labs(qt[i].as<long>() + 450 - target);
+        if (dt < best && !qc[i].isNull()) { best = dt; w20Code = qc[i]; w20Rain = qp[i] | NAN; }
       }
     }
   }
@@ -666,6 +679,7 @@ void setup() {
   Serial.printf("\nPixBleep %s (ESP8266)\n", FW_VERSION);
   LittleFS.begin();
   loadConfig();
+  updBoot();      // mise à jour GitHub, tant que la mémoire est libre
   loadMessages();
 
   strip.Begin();
@@ -716,7 +730,7 @@ void loop() {
       portalActive = false;
       updLoop();        // en premier : une installation en attente passe avant tout le reste
       onlineStart();
-      if (wxLastFetch == 0 || millis() - wxLastFetch > 900000UL) fetchWeather();
+      if (wxLastFetch == 0 || millis() - wxLastFetch > 600000UL) fetchWeather();
       else if (tideLastFetch == 0 || millis() - tideLastFetch > 10800000UL) fetchTide();
     }
   }
@@ -729,6 +743,7 @@ void loop() {
 
   uint32_t now = millis();
   if (!scrollingNow()) {
+    if (cfg.mode == 3) { pageLoop(); return; }
     if (cfg.mode == 2 && infoDue()) { startInfo(); return; }
     if (now - lastStep >= 100) { lastStep = now; renderClock(); }
     return;
@@ -739,6 +754,7 @@ void loop() {
     scrollPos++;
     if (scrollPos >= (int)colBuf.size()) {
       scrollPos = 0;
+      if (cfg.mode == 3 && timeReady() && !(portalActive && WiFi.status() != WL_CONNECTED)) { nextPage(); return; }
       if (infoActive) { infoActive = false; if (cfg.mode != 0) { lastStep = 0; return; } }
       buildMarquee();
     }

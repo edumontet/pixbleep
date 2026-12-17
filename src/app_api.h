@@ -52,6 +52,10 @@ void handleAppInfo() {
   d["mode"]  = cfg.mode;
   d["info"]  = cfg.info;
   d["every"] = cfg.every;
+  d["psec"]  = cfg.pageSec;
+  d["tcode"] = tCode;
+  d["w20"]   = w20Code;
+  if (!isnan(w20Rain)) d["w20rain"] = w20Rain;
   d["multi"] = cfg.multi;
   d["port"]  = cfg.port;
   if (timeReady()) { d["moon"] = moonPercent(); d["moonp"] = moonPhase(); }
@@ -112,8 +116,9 @@ void handleAppSettings() {
     String c = server.arg("city"); c.trim();
     if (c.length() && c != cfg.city) { cfg.city = c; wxGeocoded = false; wxLastFetch = 0; wxTemp = NAN; }
   }
-  if (server.hasArg("mode"))  { cfg.mode = constrain(server.arg("mode").toInt(), 0, 2); infoActive = false; }
-  if (server.hasArg("info"))  cfg.info  = server.arg("info").toInt() & 0x3F;
+  if (server.hasArg("mode"))  { cfg.mode = constrain(server.arg("mode").toInt(), 0, 3); infoActive = false; pagePos = 0; pageScroll = false; pageStart = millis(); }
+  if (server.hasArg("psec"))  cfg.pageSec = constrain(server.arg("psec").toInt(), 2, 60);
+  if (server.hasArg("info"))  cfg.info  = server.arg("info").toInt() & INF_ALL;
   if (server.hasArg("every")) cfg.every = constrain(server.arg("every").toInt(), 1, 60);
   if (server.hasArg("multi")) cfg.multi = server.arg("multi").toInt() != 0;
   if (server.hasArg("port")) {
@@ -124,8 +129,7 @@ void handleAppSettings() {
   sendJsonOk();
 }
 
-void handleAppUpdateCheck() {
-  updCheck();
+void handleAppUpdateCheck() {   // la vérification se fait au démarrage (mémoire libre)
   handleAppInfo();
 }
 
