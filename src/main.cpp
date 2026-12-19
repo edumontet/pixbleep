@@ -762,8 +762,9 @@ void loop() {
       updLoop();        // en premier : une installation en attente passe avant tout le reste
       onlineStart();
       remoteLoop();     // ordres envoyés depuis Internet (relais Cloudflare)
-      if (wxLastFetch == 0 || millis() - wxLastFetch > 600000UL) fetchWeather();
-      else if (tideLastFetch == 0 || millis() - tideLastFetch > 10800000UL) fetchTide();
+      // la connexion au relais est fermée le temps de la météo/marée (mémoire)
+      if (wxLastFetch == 0 || millis() - wxLastFetch > 600000UL) { remoteDrop(); fetchWeather(); }
+      else if (tideLastFetch == 0 || millis() - tideLastFetch > 10800000UL) { remoteDrop(); fetchTide(); }
     }
   }
   if (otaStarted) { ArduinoOTA.handle(); MDNS.update(); }
