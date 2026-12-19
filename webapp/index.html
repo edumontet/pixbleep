@@ -48,6 +48,14 @@ input[type=color]{width:56px;height:40px;border:0;background:none;padding:0}
 .pal{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:4px}.pal button{width:34px;height:34px;flex:0 0 auto;border-radius:50%;padding:0;border:3px solid transparent}.pal button.on{border-color:#fff}.pal input{width:40px;height:34px}
 .ck i{width:10px;height:10px;border-radius:50%;display:inline-block}
 select{font:inherit;padding:8px;border-radius:10px;border:1px solid var(--line);background:#0f1218;color:var(--txt)}
+.rad{display:flex;gap:8px;margin-top:2px}.rad label{flex:1;display:flex;align-items:center;justify-content:center;gap:8px;margin:0;padding:10px;border:1px solid var(--line);border-radius:10px;background:#0f1218;cursor:pointer}
+.rad label:has(input:checked){border-color:var(--acc);background:#10242f}
+.rad input{accent-color:var(--acc);width:18px;height:18px;margin:0}
+.meter{height:12px;border-radius:6px;background:#0f1218;border:1px solid var(--line);overflow:hidden;margin-top:4px}
+.meter i{display:block;height:100%;width:0;border-radius:6px;transition:width .3s}
+.lv{display:flex;justify-content:space-between;align-items:baseline;margin-top:10px;font-size:.95em}.lv b{font-size:1.15em}
+#lchart{height:90px;margin-top:10px;background:#0f1218;border:1px solid var(--line);border-radius:10px}
+.calib{display:flex;gap:8px;align-items:center}.calib input{flex:1}.calib button{flex:0 0 auto;padding:7px 10px;font-size:.85em}
 .ok{color:var(--ok)}.warn{color:var(--warn)}
 small,.mut{color:var(--mut)}
 a{color:var(--acc)}
@@ -120,11 +128,38 @@ canvas{width:100%;display:block;image-rendering:auto}
   </section>
   <section class="card">
     <h2>Affichage</h2>
-    <label>Luminosité</label><input type="range" id="bri" min="2" max="180">
     <label>Vitesse de défilement : <span id="spdv">45</span> ms par colonne <small>(à droite = plus rapide)</small></label><input type="range" id="spd" min="1" max="300">
     <div class="sw"><span>Couleur des messages</span><input type="color" id="color"></div>
     <div class="sw"><span>Arc-en-ciel</span><input type="checkbox" id="rbow"></div>
     <div class="sw"><span>Heure sur 24 h</span><input type="checkbox" id="h24"></div>
+  </section>
+
+  <section class="card">
+    <h2>Luminosité</h2>
+    <div class="rad">
+      <label><input type="radio" name="abri" value="0" id="abri0">Manuelle</label>
+      <label><input type="radio" name="abri" value="1" id="abri1">Automatique</label>
+    </div>
+    <div id="brimanual">
+      <label>Luminosité : <span id="briv">40</span></label><input type="range" id="bri" min="2" max="180">
+    </div>
+    <div id="briauto">
+      <p class="mut" style="margin:10px 0 0;font-size:.9em">La photorésistance (sur la broche A0) mesure la lumière de la pièce : plus il fait sombre, moins les LED éclairent.</p>
+      <div class="lv"><span>Lumière de la pièce</span><span><b id="lpct">–</b> <small id="lraw"></small></span></div>
+      <div class="meter"><i id="lbar" style="background:#fde68a"></i></div>
+      <div class="lv"><span>Luminosité des LED</span><span><b id="lnow">–</b> <small>/ 220</small></span></div>
+      <div class="meter"><i id="nbar" style="background:var(--acc)"></i></div>
+      <canvas id="lchart" width="480" height="90"></canvas>
+      <div class="cap mut" style="margin-top:4px"><span><i style="display:inline-block;width:10px;height:3px;background:#fde68a;vertical-align:middle"></i> lumière &nbsp; <i style="display:inline-block;width:10px;height:3px;background:#38bdf8;vertical-align:middle"></i> LED</span><span>2 dernières minutes</span></div>
+      <small id="lwarn" class="warn" style="display:none"></small>
+      <label>Luminosité dans le noir : <span id="bminv">4</span></label><input type="range" id="bmin" min="1" max="220">
+      <label>Luminosité en pleine lumière : <span id="bmaxv">120</span></label><input type="range" id="bmax" min="1" max="220">
+      <label>Sensibilité : « noir » à partir de <span id="ldkv">40</span> <small>(mesure)</small></label>
+      <div class="calib"><input type="range" id="ldk" min="0" max="1023"><button class="sec" id="ldknow">C'est le noir maintenant</button></div>
+      <label>« Pleine lumière » à partir de <span id="lltv">800</span> <small>(mesure)</small></label>
+      <div class="calib"><input type="range" id="llt" min="0" max="1023"><button class="sec" id="lltnow">C'est la pleine lumière</button></div>
+      <label>Réactivité : <span id="lspdv">5</span> <small>(1 = change en douceur, 10 = tout de suite)</small></label><input type="range" id="lspd" min="1" max="10">
+    </div>
   </section>
 
   <section class="card">
@@ -237,12 +272,13 @@ function render(d){
     ? d.messages.map((m,i)=>`<li><span>${esc(m)}</span><button data-i="${i}">✕</button></li>`).join('')
     : '<li class="mut">Aucun message pour l\'instant</li>';
   if (!busy) {
-    $('bri').value = d.bri; $('spd').value = 301 - d.spd; $('spdv').textContent = d.spd; $('color').value = d.color;
+    $('bri').value = d.bri; $('briv').textContent = d.bri; $('spd').value = 301 - d.spd; $('spdv').textContent = d.spd; $('color').value = d.color;
     $('rbow').checked = d.rbow; $('h24').checked = d.h24;
     if (document.activeElement !== $('city')) $('city').value = d.city;
     if (document.activeElement !== $('port')) $('port').value = sim.port;
     showDisplay();
   }
+  if (d.light) gotLight(d.light, !busy);
   $('tidetx').textContent = sim.pm || sim.bm ? `Prochaine pleine mer ${sim.pm || '?'}${sim.coef ? ' (coef. ' + sim.coef + ')' : ''}, basse mer ${sim.bm || '?'} à ${sim.port}. Hauteurs estimées, ne pas utiliser pour naviguer.`
                                               : (d.tideErr ? 'Marée : ' + d.tideErr : 'Marée : en cours de chargement…');
   showUpdate();
@@ -259,7 +295,7 @@ function render(d){
 
 function demoInfo(){
   return { name:'pixbleep-demo', host:'pixbleep-demo.local', ip:'192.168.1.42', version:'démo', build:0,
-    clock:clockStr(), city:sim.city, temp:sim.temp, wcode:sim.wcode, bri:sim.bri, spd:sim.spd, rbow:sim.rbow,
+    clock:clockStr(), city:sim.city, temp:sim.temp, wcode:sim.wcode, bri:sim.bri, light:demoLight(), spd:sim.spd, rbow:sim.rbow,
     h24:sim.h24, color:sim.color, messages:sim.messages.slice(), mode:sim.mode, info:sim.info, every:sim.every, multi:sim.multi,
     port:sim.port, psec:sim.psec, tcode:61, w20:3, ty:[9,4], tt:[11,6], pm:'14:32', bm:'20:51', coef:78, update:{checked:true, available:false, latest:'', error:''} };
 }
@@ -285,6 +321,8 @@ function demoPost(url, d){
     for (const k of ['mode','info','every','psec','bsec']) if (k in d) sim[k] = +d[k];
     for (const k of ['kh','km','ks']) if (d[k]) sim[k] = d[k];
     if ('multi' in d) sim.multi = d.multi == 1;
+    if ('abri' in d) sim.L.auto = d.abri == 1;
+    for (const [a, b] of [['bmin','min'],['bmax','max'],['ldk','dark'],['llt','lt'],['lspd','spd']]) if (a in d) sim.L[b] = d[a] === 'now' ? sim.L.avg : +d[a];
   }
   if (sim.messages.length > 16) sim.messages.shift();
   lastDraft = null; busy = false;
@@ -340,7 +378,56 @@ function setting(k, v){
   if (["mode","info","multi"].includes(k)) { showDisplay(); if (k === "mode" && +v === 3) { pageI = 0; pageScroll = false; pageT = performance.now(); } else startSimInfo(); }
   if (k==='h24') lastDraft = null;
   busy = true; clearTimeout(deb); deb = setTimeout(async()=>{ await post('/api/settings', {[k]:v}); busy=false; }, 250); }
-$('bri').oninput   = e => setting('bri', e.target.value);
+$('bri').oninput   = e => { $('briv').textContent = e.target.value; setting('bri', e.target.value); };
+// ---- Luminosité automatique (photorésistance) ----
+let L = null;            // dernier état reçu de la carte
+const lhist = [];        // [t, % lumière, luminosité LED]
+function gotLight(l, ctrls){
+  L = Object.assign(L || {}, l);
+  if (l.auto !== undefined && ctrls) {
+    $('abri0').checked = !l.auto; $('abri1').checked = !!l.auto; showBri();
+    for (const [id, k] of [['bmin','min'],['bmax','max'],['ldk','dark'],['llt','lt'],['lspd','spd']]) {
+      if (document.activeElement !== $(id) && l[k] !== undefined) { $(id).value = l[k]; $(id + 'v').textContent = l[k]; }
+    }
+  }
+  liveLight(l.avg, l.pct, l.now);
+}
+function liveLight(avg, pct, now){
+  if (avg === undefined || isNaN(avg)) return;
+  L = Object.assign(L || {}, {avg, pct, now});
+  $('lpct').textContent = pct + ' %'; $('lraw').textContent = `(mesure ${avg})`; $('lbar').style.width = pct + '%';
+  $('lnow').textContent = now; $('nbar').style.width = Math.round(now / 2.2) + '%';
+  if (L.auto) sim.bri = now;   // l'aperçu suit la luminosité réelle
+  const t = Date.now(); if (!lhist.length || t - lhist[lhist.length - 1][0] > 400) lhist.push([t, pct, now]);
+  while (lhist.length && t - lhist[0][0] > 120000) lhist.shift();
+  const w = $('lwarn'), none = lhist.length > 10 && lhist.every(h => h[1] === 0) && avg < 8;
+  w.style.display = none ? '' : 'none';
+  if (none) w.textContent = "La mesure reste à zéro : la photorésistance est-elle bien branchée sur A0 et 3V3 ? (ou la pièce est vraiment dans le noir)";
+  drawLight();
+}
+function drawLight(){
+  const c = $('lchart'); if (!c.offsetParent) return;
+  const g = c.getContext('2d'), W = c.width = c.clientWidth * devicePixelRatio, H = c.height = c.clientHeight * devicePixelRatio, t = Date.now();
+  g.clearRect(0, 0, W, H);
+  g.strokeStyle = '#262b36'; g.lineWidth = 1; for (const f of [.25,.5,.75]) { g.beginPath(); g.moveTo(0, H*f); g.lineTo(W, H*f); g.stroke(); }
+  const line = (col, fn) => { g.strokeStyle = col; g.lineWidth = 2 * devicePixelRatio; g.beginPath();
+    lhist.forEach((h, i) => { const x = W - (t - h[0]) / 120000 * W, y = H - 3 - fn(h) * (H - 6); i ? g.lineTo(x, y) : g.moveTo(x, y); }); g.stroke(); };
+  line('#fde68a', h => h[1] / 100); line('#38bdf8', h => h[2] / 220);
+}
+setInterval(() => { if (demo) { const l = demoLight(); L = Object.assign(L || {}, {auto: l.auto}); liveLight(l.avg, l.pct, l.now); } }, 1000);
+function showBri(){ const a = $('abri1').checked; $('brimanual').style.display = a ? 'none' : ''; $('briauto').style.display = a ? '' : 'none'; if (a) drawLight(); }
+document.querySelectorAll('input[name=abri]').forEach(r => r.onchange = () => {
+  showBri(); if (L) L.auto = $('abri1').checked; if (!$('abri1').checked) sim.bri = +$('bri').value;
+  setting('abri', $('abri1').checked ? 1 : 0); });
+for (const id of ['bmin','bmax','ldk','llt','lspd']) $(id).oninput = e => { $(id + 'v').textContent = e.target.value; setting(id, e.target.value); };
+$('ldknow').onclick = async () => { await post('/api/settings', {ldk:'now'}); toast('Réglé : la lumière actuelle compte comme « noir »'); refresh(); };
+$('lltnow').onclick = async () => { await post('/api/settings', {llt:'now'}); toast('Réglé : la lumière actuelle compte comme « pleine lumière »'); refresh(); };
+// Démo : une lumière qui varie doucement
+function demoLight(){
+  const S = sim.L, avg = Math.round(420 + 380 * Math.sin(Date.now() / 9000));
+  S.avg = avg; const pct = Math.max(0, Math.min(100, Math.round((avg - S.dark) * 100 / Math.max(1, S.lt - S.dark))));
+  return {auto:S.auto, raw:avg, avg, pct, now: S.auto ? Math.round(S.min + (S.max - S.min) * pct / 100) : sim.bri, min:S.min, max:S.max, dark:S.dark, lt:S.lt, spd:S.spd};
+}
 $('spd').oninput   = e => { const v = 301 - e.target.value; $('spdv').textContent = v; setting('spd', v); };
 $('color').oninput = e => setting('color', e.target.value);
 $('rbow').onchange = e => setting('rbow', e.target.checked ? 1 : 0);
@@ -579,7 +666,7 @@ function buildCols(){
   for (const m of sim.messages) { text(a, m); blank(a, 4); }
   blank(a, W); return a;
 }
-const sim = { kh:'#38bdf8', km:'#fbbf24', ks:'#f472b6', bsec:15, bri:40, spd:45, color:'#00a0ff', rbow:false, h24:true, temp:8, wcode:2, city:'Rennes',
+const sim = { L:{auto:false, min:4, max:120, dark:40, lt:800, spd:5, avg:400}, kh:'#38bdf8', km:'#fbbf24', ks:'#f472b6', bsec:15, bri:40, spd:45, color:'#00a0ff', rbow:false, h24:true, temp:8, wcode:2, city:'Rennes',
   messages:['Bonjour !'], mode:2, psec:5, tcode:61, w20:3, info:63, every:1, multi:true, port:'Saint-Malo', ty:[9,4], tt:[11,6], pm:'14:32', bm:'20:51', coef:78 };
 let simInfo = true, lastMin = -1;
 function startSimInfo(){ if (sim.mode === 3) { nextPage(sim.messages.length ? 8 : 0); return; } simInfo = true; cols = buildCols(); pos = 0; }
@@ -681,7 +768,10 @@ function parseFrame(hx){
 function gotFrame(hx){ const f = parseFrame(hx); if (f) mirror = {f, t: performance.now(), n: true}; }
 async function mirrorLoop(){
   if (!demo && !REMOTE && !document.hidden && info && !posting && Date.now() - lastPost > 400) {
-    try { gotFrame(await (await tfetch('/api/frame', {cache:'no-store'}, 2000)).text()); } catch(e) {}
+    try { const r = await tfetch('/api/frame', {cache:'no-store'}, 2000);
+      const lx = (r.headers.get('X-Light') || '').split(',').map(Number);   // mesure, %, luminosité
+      if (lx.length === 3) liveLight(lx[0], lx[1], lx[2]);
+      gotFrame(await r.text()); } catch(e) {}
   }
   setTimeout(mirrorLoop, 150);
 }

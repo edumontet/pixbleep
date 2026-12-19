@@ -59,6 +59,12 @@ String appInfoJson(bool withFrame = false) {
   if (isnan(wxTemp)) d["temp"] = nullptr; else d["temp"] = wxTemp;
   d["wcode"]   = wxCode;
   d["bri"]     = cfg.brightness;
+  {
+    JsonObject l = d["light"].to<JsonObject>();   // luminosité automatique (photorésistance sur A0)
+    l["auto"] = cfg.autoBri; l["raw"] = ldrRaw; l["avg"] = (int)lroundf(ldrAvg < 0 ? 0 : ldrAvg);
+    l["pct"] = lightPercent(); l["now"] = currentBrightness(); l["tgt"] = autoTarget();
+    l["min"] = cfg.briMin; l["max"] = cfg.briMax; l["dark"] = cfg.ldrDark; l["lt"] = cfg.ldrLight; l["spd"] = cfg.ldrSpeed;
+  }
   d["spd"]     = cfg.scrollMs;
   d["rbow"]    = cfg.rainbow;
   d["h24"]     = cfg.h24;
@@ -123,6 +129,14 @@ void handleAppClear() { messages.clear(); saveMessages(); buildMarquee(); sendJs
 
 void handleAppSettings() {
   if (argHas("bri"))  cfg.brightness = constrain(argGet("bri").toInt(), 1, 220);
+  if (argHas("abri")) { cfg.autoBri = argGet("abri").toInt() != 0; autoLevel = -1; }
+  if (argHas("bmin")) cfg.briMin  = constrain(argGet("bmin").toInt(), 1, 220);
+  if (argHas("bmax")) cfg.briMax  = constrain(argGet("bmax").toInt(), 1, 220);
+  if (argHas("ldk"))  cfg.ldrDark = constrain(argGet("ldk").toInt(), 0, 1023);
+  if (argHas("llt"))  cfg.ldrLight = constrain(argGet("llt").toInt(), 0, 1023);
+  if (argHas("lspd")) cfg.ldrSpeed = constrain(argGet("lspd").toInt(), 1, 10);
+  if (argHas("ldk") && argGet("ldk") == "now")  cfg.ldrDark  = (uint16_t)lroundf(ldrAvg < 0 ? ldrRaw : ldrAvg);   // « il fait noir maintenant »
+  if (argHas("llt") && argGet("llt") == "now")  cfg.ldrLight = (uint16_t)lroundf(ldrAvg < 0 ? ldrRaw : ldrAvg);   // « pleine lumière maintenant »
   if (argHas("spd"))  cfg.scrollMs   = constrain(argGet("spd").toInt(), 1, 300);
   if (argHas("rbow")) cfg.rainbow    = argGet("rbow").toInt() != 0;
   if (argHas("h24"))  cfg.h24        = argGet("h24").toInt() != 0;
@@ -285,7 +299,11 @@ String frameHex() {
   }
   return o;
 }
-void handleAppFrame() { server.sendHeader("Cache-Control", "no-store"); server.sendHeader("Connection", "close"); server.send(200, "text/plain", frameHex()); }
+void handleAppFrame() {
+  // lumière mesurée en direct (photorésistance) : lecture brute, %, luminosité envoyée
+  char lx[32]; snprintf(lx, sizeof(lx), "%d,%d,%d", (int)lroundf(ldrAvg < 0 ? 0 : ldrAvg), lightPercent(), currentBrightness());
+  server.sendHeader("X-Light", lx);
+  server.sendHeader("Cache-Control", "no-store"); server.sendHeader("Connection", "close"); server.send(200, "text/plain", frameHex()); }
 
 void registerAppRoutes() {
   server.on("/api/test",          HTTP_POST, handleAppTest);

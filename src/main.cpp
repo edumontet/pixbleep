@@ -16,6 +16,10 @@
  *   ruban GND   -> GND (masse commune avec l'alimentation 5 V)
  *   ruban +5V   -> 5 V de la guirlande (et 5V du D1 mini pour l'alimenter)
  *   Le pilotage se fait en DMA sur RX : affichage stable même avec le Wi-Fi.
+ *
+ * LUMINOSITÉ AUTOMATIQUE (facultatif) : photorésistance (LDR) sur A0
+ *   3V3 -> LDR -> A0 -> résistance 47 kΩ -> GND   (plus il fait clair, plus A0 monte)
+ *   N'utiliser que le 3V3 (jamais le 5 V) : le D1 mini mesure 0 à 3,2 V sur A0.
  */
 #include <Arduino.h>
 #include <ESP8266WiFi.h>
@@ -73,6 +77,10 @@ struct Config {
   uint8_t colorOrder;   // 0=RGB 1=RBG 2=GRB 3=GBR 4=BRG 5=BGR
   uint8_t brightness;   // 0..255
   uint16_t maxMa;       // plafond de courant estimé (mA)
+  bool    autoBri;      // luminosité réglée par la photorésistance (A0)
+  uint8_t briMin, briMax;     // luminosité dans le noir / en pleine lumière
+  uint16_t ldrDark, ldrLight; // lecture A0 (0..1023) considérée comme « noir » / « pleine lumière »
+  uint8_t ldrSpeed;     // réactivité 1 (très lente) .. 10 (immédiate)
   uint8_t r, g, b;
   uint16_t scrollMs;    // ms par colonne (1 à 300)
   bool    h24, rainbow;
@@ -144,6 +152,7 @@ void setDefaults() {
   // B14→B1 (16 à 29)… en serpentin, jusqu'à G14 (LED 99).
   cfg.fromEnd = false; cfg.leds = 100; cfg.first = 2; cfg.flipX = false;
   cfg.colorOrder = 0; cfg.brightness = 40; cfg.maxMa = 1500;
+  cfg.autoBri = false; cfg.briMin = 4; cfg.briMax = 120; cfg.ldrDark = 40; cfg.ldrLight = 800; cfg.ldrSpeed = 5;
   cfg.r = 0; cfg.g = 160; cfg.b = 255; cfg.scrollMs = 45;
   cfg.h24 = true; cfg.rainbow = false;
   cfg.tz = "CET-1CEST,M3.5.0,M10.5.0/3"; cfg.city = "Rennes";
@@ -171,6 +180,10 @@ void loadConfig() {
     cfg.colorOrder = d["ord"] | cfg.colorOrder;
     cfg.brightness = d["bri"] | cfg.brightness;
     cfg.maxMa = d["mA"] | cfg.maxMa;
+    cfg.autoBri = d["abri"] | cfg.autoBri;
+    cfg.briMin = d["bmin"] | cfg.briMin; cfg.briMax = d["bmax"] | cfg.briMax;
+    cfg.ldrDark = d["ldk"] | cfg.ldrDark; cfg.ldrLight = d["llt"] | cfg.ldrLight;
+    cfg.ldrSpeed = d["lspd"] | cfg.ldrSpeed;
     cfg.r = d["r"] | cfg.r; cfg.g = d["g"] | cfg.g; cfg.b = d["b"] | cfg.b;
     cfg.scrollMs = d["spd"] | cfg.scrollMs;
     cfg.h24 = d["h24"] | cfg.h24; cfg.rainbow = d["rbow"] | cfg.rainbow;
@@ -201,6 +214,10 @@ void loadConfig() {
   if (cfg.bigSec > 30) cfg.bigSec = 15;
   if (cfg.pageSec < 2 || cfg.pageSec > 60) cfg.pageSec = 5;
   if (cfg.every < 1 || cfg.every > 60) cfg.every = 1;
+  cfg.briMin = constrain(cfg.briMin, 1, 220); cfg.briMax = constrain(cfg.briMax, 1, 220);
+  if (cfg.ldrDark > 1023) cfg.ldrDark = 40;
+  if (cfg.ldrLight > 1023) cfg.ldrLight = 800;
+  if (cfg.ldrSpeed < 1 || cfg.ldrSpeed > 10) cfg.ldrSpeed = 5;
 }
 
 void saveConfig() {
@@ -208,6 +225,8 @@ void saveConfig() {
   d["w"] = cfg.w; d["h"] = cfg.h; d["serp"] = cfg.serpentine;
   d["flipx"] = cfg.flipX; d["flipy"] = cfg.flipY; d["ord"] = cfg.colorOrder;
   d["bri"] = cfg.brightness; d["mA"] = cfg.maxMa;
+  d["abri"] = cfg.autoBri; d["bmin"] = cfg.briMin; d["bmax"] = cfg.briMax;
+  d["ldk"] = cfg.ldrDark; d["llt"] = cfg.ldrLight; d["lspd"] = cfg.ldrSpeed;
   d["r"] = cfg.r; d["g"] = cfg.g; d["b"] = cfg.b; d["spd"] = cfg.scrollMs;
   d["h24"] = cfg.h24; d["rbow"] = cfg.rainbow;
   d["tz"] = cfg.tz; d["city"] = cfg.city; d["host"] = cfg.hostname; d["ota"] = cfg.otaPass;
@@ -271,15 +290,55 @@ void fbSet(int x, int y, uint8_t r, uint8_t g, uint8_t b) {
   fb[i*3] = o[0]; fb[i*3+1] = o[1]; fb[i*3+2] = o[2];
 }
 
+// ---------------------------------------------------------------------------
+// Luminosité automatique : photorésistance sur A0 (seule entrée analogique du D1 mini)
+// ---------------------------------------------------------------------------
+float    ldrAvg = -1;        // lecture lissée 0..1023
+uint16_t ldrRaw = 0;         // dernière lecture brute
+float    autoLevel = -1;     // luminosité automatique en cours (lissée)
+uint32_t ldrLast = 0;
+uint8_t  shownBri = 0;       // luminosité réellement envoyée au dernier affichage
+
+// 0 = noir, 100 = pleine lumière, d'après les deux points de réglage
+int lightPercent() {
+  if (ldrAvg < 0) return 0;
+  int lo = cfg.ldrDark, hi = cfg.ldrLight;
+  if (hi == lo) hi = lo + 1;
+  float p = (ldrAvg - lo) * 100.0f / (hi - lo);
+  return constrain((int)lroundf(p), 0, 100);
+}
+uint8_t autoTarget() { return cfg.briMin + (int)(cfg.briMax - cfg.briMin) * lightPercent() / 100; }
+uint8_t currentBrightness() {
+  if (!cfg.autoBri || autoLevel < 0) return cfg.brightness;
+  return constrain((int)lroundf(autoLevel), 1, 220);
+}
+
+void fbFlush();
+// Toutes les 100 ms (pas plus : des lectures A0 trop rapprochées gênent le Wi-Fi de l'ESP8266)
+void ldrLoop() {
+  uint32_t now = millis();
+  if (now - ldrLast < 100) return;
+  ldrLast = now;
+  ldrRaw = analogRead(A0);
+  ldrAvg = ldrAvg < 0 ? ldrRaw : ldrAvg + (ldrRaw - ldrAvg) * 0.25f;   // anti-parasites
+  if (!cfg.autoBri) { autoLevel = -1; return; }
+  // réactivité 1..10 : de ~30 s à ~0,3 s pour suivre un changement de lumière
+  static const float K[11] = {0, 0.003f, 0.006f, 0.012f, 0.02f, 0.035f, 0.06f, 0.1f, 0.18f, 0.35f, 1.0f};
+  float tgt = autoTarget();
+  autoLevel = autoLevel < 0 ? tgt : autoLevel + (tgt - autoLevel) * K[cfg.ldrSpeed];
+  if (currentBrightness() != shownBri) fbFlush();   // même une image fixe suit la lumière
+}
+
 // Applique luminosité + limite de courant, puis envoie au ruban.
 void fbFlush() {
+  uint8_t bri = shownBri = currentBrightness();
   int n = cfg.leds;   // tout le ruban : les LED hors grille sont envoyées éteintes
   // luminosité
   uint32_t est = 0; // courant estimé en unités (somme des canaux * bri)
-  for (int i = 0; i < n*3; i++) est += (uint32_t)fb[i] * cfg.brightness / 255;
+  for (int i = 0; i < n*3; i++) est += (uint32_t)fb[i] * bri / 255;
   // 1 LED pleine blanche (3x255) ~ 60 mA => 1 unité canal ~ 60/765 mA
   uint32_t estMa = est * 60 / 765;
-  uint16_t num = cfg.brightness, den = 255;
+  uint16_t num = bri, den = 255;
   if (estMa > cfg.maxMa && estMa > 0) { num = num * cfg.maxMa / estMa; }
   for (int i = 0; i < n; i++) {
     uint8_t r = (uint16_t)fb[i*3]   * num / den;
@@ -760,6 +819,7 @@ void setup() {
 
 void loop() {
   wm.process();
+  ldrLoop();
   if (WiFi.status() == WL_CONNECTED) {
     if (!otaStarted) { startOta(); MDNS.begin(cfg.hostname.c_str()); MDNS.addService("http", "tcp", 80); }
     if (wm.getConfigPortalActive()) {
