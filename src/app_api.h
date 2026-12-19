@@ -5,6 +5,15 @@
 #include "webapp_gz.h"
 #include "gh_update.h"
 
+// Relais Cloudflare pour l'accès par Internet (voir remote.h et worker/)
+#ifndef RELAY_HOST
+#define RELAY_HOST "pixbleep.edumontet.workers.dev"
+#endif
+#define RELAY_URL "https://" RELAY_HOST
+#define APP_URL   "https://edumontet.github.io/pixbleep/app/"
+String remoteErr;
+bool remoteOk();
+
 String jsonEscape(const String &s) {
   String o; o.reserve(s.length() + 8);
   for (size_t i = 0; i < s.length(); i++) {
@@ -16,7 +25,12 @@ String jsonEscape(const String &s) {
   return o;
 }
 
-void sendJsonOk() { server.send(200, "application/json", "{\"ok\":true}"); }
+// Les mêmes fonctions servent à la web app locale (server.arg) et aux ordres reçus
+// par Internet via le relais (remoteArgs, voir remote.h).
+JsonObject *remoteArgs = nullptr;
+bool   argHas(const char *k) { return remoteArgs ? !(*remoteArgs)[k].isNull() : server.hasArg(k); }
+String argGet(const char *k) { return remoteArgs ? String((const char *)((*remoteArgs)[k] | "")) : server.arg(k); }
+void sendJsonOk() { if (!remoteArgs) server.send(200, "application/json", "{\"ok\":true}"); }
 
 void handleAppIndex() {
   server.sendHeader("Content-Encoding", "gzip");
@@ -29,7 +43,7 @@ void handleAppIcon() {
   server.send_P(200, "image/png", (PGM_P)ICON_PNG, ICON_PNG_LEN);
 }
 
-void handleAppInfo() {
+String appInfoJson() {
   JsonDocument d;
   d["name"]    = cfg.hostname;
   d["host"]    = cfg.hostname + ".local";
@@ -78,13 +92,17 @@ void handleAppInfo() {
   d["heap"]    = ESP.getFreeHeap();
   d["block"]   = ESP.getMaxFreeBlockSize();
   d["reset"]   = ESP.getResetReason();
+  JsonObject rm = d["remote"].to<JsonObject>();
+  rm["on"] = cfg.remote; rm["id"] = cfg.hostname; rm["key"] = cfg.rkey; rm["relay"] = RELAY_URL; rm["app"] = APP_URL;
+  rm["ok"] = remoteOk(); rm["err"] = remoteErr;
   String out; serializeJson(d, out);
-  server.send(200, "application/json", out);
+  return out;
 }
+void handleAppInfo() { server.send(200, "application/json", appInfoJson()); }
 
 void handleAppMessage() {
-  String t = server.arg("t"); t.trim();
-  if (!t.length()) { server.send(400, "application/json", "{\"ok\":false}"); return; }
+  String t = argGet("t"); t.trim();
+  if (!t.length()) { if (!remoteArgs) server.send(400, "application/json", "{\"ok\":false}"); return; }
   if (t.length() > 120) t = t.substring(0, 120);
   messages.push_back(t);
   if (messages.size() > 16) messages.erase(messages.begin());
@@ -93,7 +111,7 @@ void handleAppMessage() {
 }
 
 void handleAppDelete() {
-  int i = server.arg("i").toInt();
+  int i = argGet("i").toInt();
   if (i >= 0 && i < (int)messages.size()) { messages.erase(messages.begin() + i); saveMessages(); buildMarquee(); }
   sendJsonOk();
 }
@@ -101,28 +119,29 @@ void handleAppDelete() {
 void handleAppClear() { messages.clear(); saveMessages(); buildMarquee(); sendJsonOk(); }
 
 void handleAppSettings() {
-  if (server.hasArg("bri"))  cfg.brightness = constrain(server.arg("bri").toInt(), 1, 220);
-  if (server.hasArg("spd"))  cfg.scrollMs   = constrain(server.arg("spd").toInt(), 1, 300);
-  if (server.hasArg("rbow")) cfg.rainbow    = server.arg("rbow").toInt() != 0;
-  if (server.hasArg("h24"))  cfg.h24        = server.arg("h24").toInt() != 0;
-  if (server.hasArg("color")) {
-    String c = server.arg("color"); c.replace("#", "");
+  if (argHas("bri"))  cfg.brightness = constrain(argGet("bri").toInt(), 1, 220);
+  if (argHas("spd"))  cfg.scrollMs   = constrain(argGet("spd").toInt(), 1, 300);
+  if (argHas("rbow")) cfg.rainbow    = argGet("rbow").toInt() != 0;
+  if (argHas("h24"))  cfg.h24        = argGet("h24").toInt() != 0;
+  if (argHas("color")) {
+    String c = argGet("color"); c.replace("#", "");
     if (c.length() == 6) {
       long v = strtol(c.c_str(), nullptr, 16);
       cfg.r = (v >> 16) & 0xFF; cfg.g = (v >> 8) & 0xFF; cfg.b = v & 0xFF;
     }
   }
-  if (server.hasArg("city")) {
-    String c = server.arg("city"); c.trim();
+  if (argHas("city")) {
+    String c = argGet("city"); c.trim();
     if (c.length() && c != cfg.city) { cfg.city = c; wxGeocoded = false; wxLastFetch = 0; wxTemp = NAN; }
   }
-  if (server.hasArg("mode"))  { cfg.mode = constrain(server.arg("mode").toInt(), 0, 3); infoActive = false; pagePos = 0; pageScroll = false; pageStart = millis(); }
-  if (server.hasArg("psec"))  cfg.pageSec = constrain(server.arg("psec").toInt(), 2, 60);
-  if (server.hasArg("info"))  cfg.info  = server.arg("info").toInt() & INF_ALL;
-  if (server.hasArg("every")) cfg.every = constrain(server.arg("every").toInt(), 1, 60);
-  if (server.hasArg("multi")) cfg.multi = server.arg("multi").toInt() != 0;
-  if (server.hasArg("port")) {
-    String p = server.arg("port"); p.trim();
+  if (argHas("mode"))  { cfg.mode = constrain(argGet("mode").toInt(), 0, 3); infoActive = false; pagePos = 0; pageScroll = false; pageStart = millis(); }
+  if (argHas("psec"))  cfg.pageSec = constrain(argGet("psec").toInt(), 2, 60);
+  if (argHas("info"))  cfg.info  = argGet("info").toInt() & INF_ALL;
+  if (argHas("every")) cfg.every = constrain(argGet("every").toInt(), 1, 60);
+  if (argHas("remote") && !remoteArgs) cfg.remote = argGet("remote").toInt() != 0;   // seulement en local
+  if (argHas("multi")) cfg.multi = argGet("multi").toInt() != 0;
+  if (argHas("port")) {
+    String p = argGet("port"); p.trim();
     if (p.length() && p != cfg.port) { cfg.port = p; portGeoPending = true; tideLastFetch = 0; tides.clear(); tideError = ""; }
   }
   saveConfig(); buildMarquee(); scrollPos = 0;
@@ -199,24 +218,24 @@ bool testLoop() {
 }
 
 void handleAppTest() {
-  if (server.hasArg("stop")) testOff();
-  else if (server.arg("type") == "all") {
+  if (argHas("stop")) testOff();
+  else if (argGet("type") == "all") {
     testIdx = -1; rowStep = -1;
-    uint32_t ms = constrain(server.hasArg("ms") ? server.arg("ms").toInt() : 3000, 1000, 10000);
+    uint32_t ms = constrain(argHas("ms") ? argGet("ms").toInt() : 3000, 1000, 10000);
     // blanc doux : ~1,4 A pour 100 LED, sous la limite de l'alimentation
     strip.ClearTo(RgbColor(0));
     for (int i = 0; i < cfg.leds; i++) strip.SetPixelColor(i, RgbColor(60, 60, 60));
     strip.Show();
     allUntil = millis() + ms; if (!allUntil) allUntil = 1;
   }
-  else if (server.arg("type") == "rows") {
+  else if (argGet("type") == "rows") {
     testIdx = -1; allUntil = 0;
-    rowMs = constrain(server.hasArg("ms") ? server.arg("ms").toInt() : 1000, 200, 5000);
+    rowMs = constrain(argHas("ms") ? argGet("ms").toInt() : 1000, 200, 5000);
     rowStep = 0; rowLoops = 0; rowLast = 0;
   } else {
     rowStep = -1; allUntil = 0;
-    testCount = constrain(server.hasArg("n") ? server.arg("n").toInt() : 100, 1, MAXLEDS);
-    testMs = constrain(server.hasArg("ms") ? server.arg("ms").toInt() : 120, 0, 2000);
+    testCount = constrain(argHas("n") ? argGet("n").toInt() : 100, 1, MAXLEDS);
+    testMs = constrain(argHas("ms") ? argGet("ms").toInt() : 120, 0, 2000);
     testIdx = 0; testLoops = 0; testLast = 0;
   }
   sendJsonOk();

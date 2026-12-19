@@ -45,6 +45,7 @@ jobs:
           mkdir -p _site/icons && cp webapp/icons/* _site/icons/
           cp webapp/icons/icon-180.png _site/demo/apple-touch-icon.png
           cp webapp/icons/icon-32.png _site/demo/icon.png
+          mkdir -p _site/app && cp webapp/index.html webapp/icons/icon-180.png _site/app/ && mv _site/app/icon-180.png _site/app/apple-touch-icon.png && cp webapp/icons/icon-32.png _site/app/icon.png   # appli par Internet
           cp .pio/build/d1_mini/firmware.bin _site/firmware/pixbleep-d1mini.bin
           cat > _site/firmware/manifest.json <<JSON
           {"version":"1.1.${{ github.run_number }}","build":${{ github.run_number }},"bin":"pixbleep-d1mini.bin","commit":"${GITHUB_SHA::7}","date":"$(date -u +%FT%TZ)"}

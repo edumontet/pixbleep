@@ -77,6 +77,8 @@ struct Config {
   uint16_t scrollMs;    // ms par colonne (1 à 300)
   bool    h24, rainbow;
   String  tz, city, hostname, otaPass;
+  String  rkey;         // code secret de l'accès par Internet
+  bool    remote;       // accès par Internet activé
   uint8_t mode;         // 0 = défilement, 1 = heure fixe, 2 = heure fixe + infos, 3 = écrans fixes
   uint8_t pageSec;      // mode 3 : durée de chaque écran (s)
   uint8_t info;         // infos affichées (bits INF_*)
@@ -135,6 +137,7 @@ void setDefaults() {
   cfg.tz = "CET-1CEST,M3.5.0,M10.5.0/3"; cfg.city = "Rennes";
   char hn[24]; snprintf(hn, sizeof(hn), "pixbleep-%06x", ESP.getChipId()); cfg.hostname = hn;
   cfg.otaPass = DEFAULT_OTA_PASS;
+  cfg.rkey = ""; cfg.remote = true;
   cfg.mode = 2; cfg.pageSec = 5; cfg.info = 0x7F; cfg.every = 1; cfg.multi = true;
   cfg.port = "Saint-Malo"; cfg.portLat = 48.6493f; cfg.portLon = -2.0257f;
 }
@@ -159,6 +162,7 @@ void loadConfig() {
     cfg.city = (const char*)(d["city"] | cfg.city.c_str());
     cfg.hostname = (const char*)(d["host"] | cfg.hostname.c_str());
     cfg.otaPass = (const char*)(d["ota"] | cfg.otaPass.c_str());
+    cfg.rkey = (const char*)(d["rkey"] | ""); cfg.remote = d["remote"] | cfg.remote;
     cfg.mode = d["mode"] | cfg.mode; cfg.info = d["info"] | cfg.info; cfg.pageSec = d["psec"] | cfg.pageSec;
     if ((d["cv"] | 0) < 2) { cfg.h24 = true; cfg.info |= 0x40; }   // passage en 24 h, nouvelle info « dans 20 min »
     if ((d["cv"] | 0) < 5) {   // câblage d'Eric vérifié sur photo (19 déc. 2026)
@@ -188,6 +192,7 @@ void saveConfig() {
   d["r"] = cfg.r; d["g"] = cfg.g; d["b"] = cfg.b; d["spd"] = cfg.scrollMs;
   d["h24"] = cfg.h24; d["rbow"] = cfg.rainbow;
   d["tz"] = cfg.tz; d["city"] = cfg.city; d["host"] = cfg.hostname; d["ota"] = cfg.otaPass;
+  d["rkey"] = cfg.rkey; d["remote"] = cfg.remote;
   d["fend"] = cfg.fromEnd; d["leds"] = cfg.leds; d["first"] = cfg.first;
   d["cv"] = 5; d["psec"] = cfg.pageSec;
   d["mode"] = cfg.mode; d["info"] = cfg.info; d["every"] = cfg.every; d["multi"] = cfg.multi;
@@ -561,6 +566,7 @@ void handleUpdatePage() {
 }
 
 #include "app_api.h"
+#include "remote.h"
 
 void startServer() {
   if (serverStarted) return;
@@ -700,6 +706,10 @@ void setup() {
   Serial.printf("\nPixBleep %s (ESP8266)\n", FW_VERSION);
   LittleFS.begin();
   loadConfig();
+  if (cfg.rkey.length() < 16) {   // 1er démarrage : code secret pour l'accès par Internet
+    char k[25]; snprintf(k, sizeof(k), "%08x%08x%08x", ESP.random(), ESP.random(), ESP.random());
+    cfg.rkey = k; saveConfig();
+  }
   updBoot();      // mise à jour GitHub, tant que la mémoire est libre
   loadMessages();
 
@@ -751,6 +761,7 @@ void loop() {
       portalActive = false;
       updLoop();        // en premier : une installation en attente passe avant tout le reste
       onlineStart();
+      remoteLoop();     // ordres envoyés depuis Internet (relais Cloudflare)
       if (wxLastFetch == 0 || millis() - wxLastFetch > 600000UL) fetchWeather();
       else if (tideLastFetch == 0 || millis() - tideLastFetch > 10800000UL) fetchTide();
     }

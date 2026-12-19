@@ -1,9 +1,9 @@
 // Service worker du site PixBleep (GitHub Pages) : le lanceur et la démo
 // s'ouvrent même sans connexion. Réseau d'abord (pour avoir la dernière
 // version), copie locale si le réseau ne répond pas en 3 s.
-const CACHE = 'pixbleep-v1';
+const CACHE = 'pixbleep-v2';
 const FILES = ['./', './index.html', './manifest.webmanifest', './demo/', './demo/index.html',
-  './demo/icon.png', './demo/apple-touch-icon.png', './icons/icon-32.png', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png'];
+  './demo/icon.png', './app/', './app/index.html', './app/icon.png', './app/apple-touch-icon.png', './demo/apple-touch-icon.png', './icons/icon-32.png', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => Promise.all(FILES.map(f => c.add(f).catch(() => {})))).then(() => self.skipWaiting()));
 });

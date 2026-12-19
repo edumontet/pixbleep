@@ -1,0 +1,15 @@
+name = "pixbleep"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+# Une « boîte aux lettres » par PixBleep (Durable Object, offert dans le plan gratuit)
+[[durable_objects.bindings]]
+name = "BOX"
+class_name = "PixBox"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["PixBox"]
+
+[vars]
+ALLOWED_ORIGIN = "https://edumontet.github.io"

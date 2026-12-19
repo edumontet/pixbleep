@@ -143,6 +143,15 @@ canvas{width:100%;display:block;image-rendering:auto}
     <div class="row"><button class="sec" id="rstart">Tester les rangées</button><button class="sec" id="rstop">Arrêter</button></div>
   </section>
 
+  <section class="card" id="netcard" style="display:none">
+    <h2>Accès depuis Internet</h2>
+    <p class="mut" style="margin:0 0 6px">Ouvrez ce lien une fois sur votre téléphone, puis « Partager → Sur l'écran d'accueil » : vous piloterez votre PixBleep de n'importe où, même hors de la maison. Ne le donnez qu'aux personnes de confiance.</p>
+    <input type="text" id="netlink" readonly onclick="this.select()">
+    <div class="row"><a id="netopen" target="_blank" style="flex:1"><button style="width:100%">Ouvrir</button></a><button class="sec" id="netcopy">Copier le lien</button></div>
+    <div class="sw"><span>Accès depuis Internet activé</span><input type="checkbox" id="neton"></div>
+    <small id="netst"></small>
+  </section>
+
   <section class="card">
     <h2>Mise à jour<span class="badge" id="badge" style="display:none">1</span></h2>
     <div id="ver" class="mut">…</div>
@@ -154,7 +163,7 @@ canvas{width:100%;display:block;image-rendering:auto}
 
   <p class="mut" style="text-align:center">
     <span id="addr"></span><br>
-    <a href="/config">Réglages avancés</a> · <a href="/update">Mise à jour manuelle</a>
+    <span id="locallinks"><a href="/config">Réglages avancés</a> · <a href="/update">Mise à jour manuelle</a></span>
   </p>
 </main>
 <div id="busy"><div class="spin"></div><b id="busyt">Installation…</b><div class="bar"><i id="busyb"></i></div><small class="mut" id="busys"></small><small class="mut">Ne débranchez pas le PixBleep et restez sur cette page.</small></div>
@@ -162,6 +171,21 @@ canvas{width:100%;display:block;image-rendering:auto}
 
 <script>
 const $ = id => document.getElementById(id);
+// Trois façons d'ouvrir l'appli :
+//  - servie par le PixBleep (à la maison, même Wi-Fi) : on lui parle directement ;
+//  - sur Internet (edumontet.github.io/pixbleep/app/?d=…&k=…) : on passe par le relais Cloudflare ;
+//  - démo (/demo/, ou /app/ sans lien d'accès) : tout est simulé.
+const RELAY = 'https://pixbleep.edumontet.workers.dev';
+const ON_PAGES = /github\.io$/.test(location.hostname) || location.protocol === 'file:';
+const REMOTE = (() => {
+  if (!ON_PAGES || !location.pathname.includes('/app/')) return null;
+  const q = new URLSearchParams(location.search);
+  if (q.get('d') && q.get('k')) { const r = {d:q.get('d'), k:q.get('k')}; localStorage.setItem('pixbleep.remote', JSON.stringify(r)); return r; }
+  try { return JSON.parse(localStorage.getItem('pixbleep.remote')); } catch(e) { return null; }
+})();
+const PURE_DEMO = ON_PAGES && !REMOTE;
+const rUrl = op => `${RELAY}/d/${encodeURIComponent(REMOTE.d)}/${op}?k=${encodeURIComponent(REMOTE.k)}`;
+let lastCmd = 0;
 const PAL = {C_USER:null, C_CYAN:'#38bdf8', C_AMBER:'#fbbf24', C_PINK:'#f472b6', C_MOON:'#fde68a', C_SEA:'#60a5fa', C_GREY:'#94a3b8', C_WHITE:'#eef1f6'};
 let info = null, busy = false, demo = false;
 const FONT_HEX = '000000000000005f00000007000700147f147f14242a7f2a12231308646236495522500005030000001c2241000041221c0014083e081408083e080800503000000808080808006060000020100804023e5149453e00427f400042615149462141454b311814127f1027454545393c4a49493001710905033649494936064949291e003636000000563600000814224100141414141400412214080201510906324979413e7e1111117e7f494949363e414141227f4141221c7f494949417f090909013e4149497a7f0808087f00417f41002040413f017f081422417f404040407f020c027f7f0408107f3e4141413e7f090909063e4151215e7f09192946464949493101017f01013f4040403f1f2040201f7f2018207f631408146307087008076151494543';
@@ -175,6 +199,11 @@ function toast(t){ const e=$('toast'); e.textContent=t; e.classList.add('show');
 
 async function post(url, data){
   if (demo) return demoPost(url, data || {});
+  if (REMOTE) {
+    lastCmd = Date.now();
+    try { const r = await tfetch(rUrl('cmd'), {method:'POST', body: JSON.stringify({u:url, d:data||{}})}, 8000); return r.json(); }
+    catch(e) { offline(); toast('Relais injoignable pour l\'instant'); throw e; }
+  }
   let r;
   try { r = await tfetch(url, {method:'POST', body:new URLSearchParams(data||{})}, 8000); }
   catch(e) { offline(); toast('PixBleep injoignable pour l\'instant'); throw e; }
@@ -208,6 +237,14 @@ function render(d){
                                               : (d.tideErr ? 'Marée : ' + d.tideErr : 'Marée : en cours de chargement…');
   showUpdate();
   $('addr').textContent = `${d.name} · http://${d.host} · http://${d.ip}`;
+  $('locallinks').style.display = REMOTE || ON_PAGES ? 'none' : '';
+  const rm = d.remote;
+  $('netcard').style.display = rm && !REMOTE && !demo ? '' : 'none';
+  if (rm && !REMOTE) {
+    const link = `${rm.app}?d=${encodeURIComponent(rm.id)}&k=${encodeURIComponent(rm.key)}`;
+    $('netlink').value = link; $('netopen').href = link; $('neton').checked = rm.on;
+    $('netst').innerHTML = !rm.on ? 'Désactivé.' : rm.ok ? '<span class="ok">Relié au relais Internet.</span>' : `<span class="warn">Pas encore relié au relais${rm.err ? ' : ' + esc(rm.err) : ''}.</span>`;
+  }
 }
 
 function demoInfo(){
@@ -217,12 +254,14 @@ function demoInfo(){
     port:sim.port, psec:sim.psec, tcode:61, w20:3, ty:[9,4], tt:[11,6], pm:'14:32', bm:'20:51', coef:78, update:{checked:true, available:false, latest:'', error:''} };
 }
 // Sur le site GitHub (/demo/) il n'y a jamais de PixBleep : démo pure.
-const PURE_DEMO = /github\.io$/.test(location.hostname) || location.protocol === 'file:';
 if (/github\.io$/.test(location.hostname) && 'serviceWorker' in navigator) navigator.serviceWorker.register('../sw.js').catch(()=>{});   // démo hors connexion
 function enterDemo(){
   demo = true; $('demo').style.display = 'block'; $('conn').textContent = PURE_DEMO ? 'démo' : 'recherche…';
   $('demo').textContent = PURE_DEMO ? "Mode démo : aucun PixBleep connecté. Tout ce que vous réglez ici est simulé sur l'écran ci-dessous."
+    : REMOTE ? "Votre PixBleep ne s'est pas encore connecté au relais Internet. Vérifiez qu'il est branché et à jour : l'appli se connecte toute seule dès qu'il répond."
     : "PixBleep introuvable pour l'instant. L'application fonctionne en aperçu et se reconnecte toute seule dès qu'il répond.";
+  if (PURE_DEMO && location.pathname.includes('/app/'))
+    $('demo').textContent = "Pour piloter votre PixBleep depuis Internet, ouvrez une fois le lien d'accès affiché dans l'appli du PixBleep (à la maison, carte « Accès depuis Internet »). En attendant, voici la démo.";
   render(demoInfo()); $('dot').classList.remove('on');
 }
 function demoPost(url, d){
@@ -246,6 +285,7 @@ function leaveDemo(){ demo = false; $('demo').style.display = 'none'; }
 async function refresh(){
   if (demo && PURE_DEMO) { render(demoInfo()); $('dot').classList.remove('on'); $('conn').textContent = 'démo'; return; }
   try {
+    if (REMOTE) return await refreshRemote();
     const d = await (await tfetch('/api/info', {cache:'no-store'}, 5000)).json();
     if (demo) { leaveDemo(); info = null; render(d); toast('PixBleep retrouvé'); checkLatest(); return; }
     // La carte a changé de version : on recharge l'appli (elle est servie par la carte)
@@ -256,6 +296,17 @@ async function refresh(){
     if (!info || demo) { if (!demo) enterDemo(); else { render(demoInfo()); $('dot').classList.remove('on'); $('conn').textContent = 'recherche…'; } return; }
     offline();
   }
+}
+
+async function refreshRemote(){
+  const j = await (await tfetch(rUrl('info'), {cache:'no-store'}, 6000)).json();
+  if (!j.info) throw new Error('jamais vu');
+  if (Date.now() - lastCmd < 5000 && info) return;   // l'état du relais ne montre pas encore nos derniers réglages
+  if (demo) { leaveDemo(); info = null; render(j.info); checkLatest(); }
+  else render(j.info);
+  const fresh = j.age != null && j.age < 40;
+  $('dot').classList.toggle('on', fresh);
+  $('conn').textContent = fresh ? 'en ligne' : 'hors ligne' + (j.age != null ? ` (vu il y a ${j.age < 3600 ? Math.round(j.age/60) + ' min' : Math.round(j.age/3600) + ' h'})` : '');
 }
 
 $('send').onclick = async () => {
@@ -281,6 +332,8 @@ $('spd').oninput   = e => { const v = 301 - e.target.value; $('spdv').textConten
 $('color').oninput = e => setting('color', e.target.value);
 $('rbow').onchange = e => setting('rbow', e.target.checked ? 1 : 0);
 $('h24').onchange  = e => setting('h24', e.target.checked ? 1 : 0);
+$('neton').onchange = async e => { await post('/api/settings', {remote: e.target.checked ? 1 : 0}); refresh(); };
+$('netcopy').onclick = async () => { try { await navigator.clipboard.writeText($('netlink').value); toast('Lien copié'); } catch(e) { $('netlink').select(); document.execCommand('copy'); toast('Lien copié'); } };
 // ---- Ce qui s'affiche ----
 const INFOS = [[1,'Date','C_PINK'],[2,'Météo actuelle','C_WHITE'],[4,'Température d\'hier','C_GREY'],[8,'Demain (temps + temp.)','C_AMBER'],[64,'Météo dans 20 min','C_CYAN'],[16,'Lune (%)','C_MOON'],[32,'Marée (PM, BM, coef.)','C_SEA']];
 $('infos').innerHTML = INFOS.map(([b,t,c]) => `<label><input type="checkbox" data-b="${b}"><i style="background:${PAL[c]}"></i>${t}</label>`).join('');
@@ -348,6 +401,10 @@ function xhr(method, url, opts){
 function step(txt, frac){ $('busys').textContent = txt; $('busyb').style.width = Math.round(frac*100) + '%'; }
 async function install(){
   if (!latest) return;
+  if (REMOTE) {
+    if (!confirm(`Installer PixBleep ${latest.version} ?\n\nLe PixBleep télécharge lui-même la mise à jour puis redémarre (environ 1 minute).`)) return;
+    await post('/api/update/run'); toast('Le PixBleep installe la mise à jour…'); return;
+  }
   if (!confirm(`Installer PixBleep ${latest.version} ?\n\nLe téléphone télécharge la mise à jour puis l'envoie au PixBleep, qui redémarre (environ 1 minute). Restez sur cette page.`)) return;
   const from = info.build;
   installing = true; showUpdate();
@@ -587,7 +644,7 @@ $('rstart').onclick = async () => { const ms = $('rms').value * 100; allT = null
 $('rstop').onclick = async () => { rowT = null; $('mode').textContent = "Ce qu'affiche votre PixBleep"; await post('/api/test', {stop:1}); toast('Test arrêté'); };
 refresh().then(checkLatest);
 // toutes les 10 s, ou toutes les 4 s tant qu'on cherche le PixBleep
-(function loop(){ setTimeout(() => refresh().finally(loop), demo && !PURE_DEMO ? 4000 : 10000); })();
+(function loop(){ setTimeout(() => refresh().finally(loop), REMOTE ? 3000 : demo && !PURE_DEMO ? 4000 : 10000); })();
 // Retour sur l'appli (écran d'accueil iPhone, onglet) : on revérifie tout de suite
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { refresh(); checkLatest(); } });
 </script>

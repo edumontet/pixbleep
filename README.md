@@ -49,3 +49,17 @@ pio run -e ota -t upload            # ensuite par le Wi-Fi (pixbleep.local)
 API JSON : `GET /api/info`, `POST /api/message` (`t`), `POST /api/message/delete` (`i`),
 `POST /api/message/clear`, `POST /api/settings` (`bri`, `spd`, `color`, `rbow`, `h24`, `city`),
 `POST /api/update/check`, `POST /api/update/run`.
+
+## Accès depuis Internet (relais Cloudflare, comme Bus 52)
+
+L'appli en ligne est sur https://edumontet.github.io/pixbleep/app/ . Elle ne peut pas parler directement au PixBleep
+(il est derrière la box) : elle passe par le petit relais `worker/` (Cloudflare Workers, gratuit).
+Le PixBleep vient y chercher ses ordres toutes les 1,5 s quand l'appli est ouverte, toutes les 10 s sinon.
+
+Mise en ligne du relais (une fois) :
+```bash
+cd worker
+npx wrangler login
+npx wrangler deploy        # → https://pixbleep.edumontet.workers.dev
+```
+Le lien d'accès personnel (avec le code secret du PixBleep) s'affiche dans l'appli locale, carte « Accès depuis Internet ».
