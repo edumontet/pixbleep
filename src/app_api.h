@@ -102,7 +102,7 @@ void handleAppClear() { messages.clear(); saveMessages(); buildMarquee(); sendJs
 
 void handleAppSettings() {
   if (server.hasArg("bri"))  cfg.brightness = constrain(server.arg("bri").toInt(), 1, 220);
-  if (server.hasArg("spd"))  cfg.scrollMs   = constrain(server.arg("spd").toInt(), 10, 120);
+  if (server.hasArg("spd"))  cfg.scrollMs   = constrain(server.arg("spd").toInt(), 1, 300);
   if (server.hasArg("rbow")) cfg.rainbow    = server.arg("rbow").toInt() != 0;
   if (server.hasArg("h24"))  cfg.h24        = server.arg("h24").toInt() != 0;
   if (server.hasArg("color")) {

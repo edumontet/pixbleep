@@ -116,7 +116,7 @@ canvas{width:100%;display:block;image-rendering:auto}
   <section class="card">
     <h2>Affichage</h2>
     <label>Luminosité</label><input type="range" id="bri" min="2" max="180">
-    <label>Vitesse de défilement</label><input type="range" id="spd" min="10" max="90">
+    <label>Vitesse de défilement : <span id="spdv">45</span> ms par colonne <small>(à droite = plus rapide)</small></label><input type="range" id="spd" min="1" max="300">
     <div class="sw"><span>Couleur des messages</span><input type="color" id="color"></div>
     <div class="sw"><span>Arc-en-ciel</span><input type="checkbox" id="rbow"></div>
     <div class="sw"><span>Heure sur 24 h</span><input type="checkbox" id="h24"></div>
@@ -194,7 +194,7 @@ function render(d){
     ? d.messages.map((m,i)=>`<li><span>${esc(m)}</span><button data-i="${i}">✕</button></li>`).join('')
     : '<li class="mut">Aucun message pour l\'instant</li>';
   if (!busy) {
-    $('bri').value = d.bri; $('spd').value = 100 - d.spd; $('color').value = d.color;
+    $('bri').value = d.bri; $('spd').value = 301 - d.spd; $('spdv').textContent = d.spd; $('color').value = d.color;
     $('rbow').checked = d.rbow; $('h24').checked = d.h24;
     if (document.activeElement !== $('city')) $('city').value = d.city;
     if (document.activeElement !== $('port')) $('port').value = sim.port;
@@ -273,7 +273,7 @@ function setting(k, v){
   if (k==='h24') lastDraft = null;
   busy = true; clearTimeout(deb); deb = setTimeout(async()=>{ await post('/api/settings', {[k]:v}); busy=false; }, 250); }
 $('bri').oninput   = e => setting('bri', e.target.value);
-$('spd').oninput   = e => setting('spd', 100 - e.target.value);
+$('spd').oninput   = e => { const v = 301 - e.target.value; $('spdv').textContent = v; setting('spd', v); };
 $('color').oninput = e => setting('color', e.target.value);
 $('rbow').onchange = e => setting('rbow', e.target.checked ? 1 : 0);
 $('h24').onchange  = e => setting('h24', e.target.checked ? 1 : 0);
@@ -535,14 +535,14 @@ function tick(t){
   if (lastMin < 0) lastMin = m;
   if (m !== lastMin) { lastMin = m; if (sim.mode === 2 && m % sim.every === 0 && !draft) startSimInfo(); }
   if (sim.mode === 3 && !draft) {
-    if (pageScroll) { if (t - last >= sim.spd) { last = t; pos++; if (pos >= cols.length) nextPage(); else draw(); } }
+    if (pageScroll) { if (t - last >= sim.spd) { pos += (t - last > 300 ? 1 : Math.min(20, Math.max(1, Math.floor((t - last) / sim.spd)))); last = t; if (pos >= cols.length) nextPage(); else draw(); } }
     else if (t - pageT > sim.psec * 1000 * (PAGES[pageI] === 0 ? 2 : 1)) nextPage();
     else if (t - last >= 200) { last = t; const f = pageFrame(PAGES[pageI]); f ? draw(f) : nextPage(); }
     requestAnimationFrame(tick); return;
   }
   const scrolling = draft || sim.mode === 0 || simInfo;
   if (!scrolling) { if (t - last >= 200) { last = t; draw(clockFrame()); } }
-  else if (t - last >= sim.spd) { last = t; pos++;
+  else if (t - last >= sim.spd) { pos += (t - last > 300 ? 1 : Math.min(20, Math.max(1, Math.floor((t - last) / sim.spd)))); last = t;
     if (pos >= cols.length) { pos = 0; if (simInfo && !draft) { simInfo = false; } cols = buildCols(); }
     if (sim.mode !== 0 && simInfo && cols.length <= 2*W) simInfo = false;
     draw(); }
