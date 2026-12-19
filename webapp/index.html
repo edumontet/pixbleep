@@ -489,6 +489,11 @@ async function installRemote(){
       const e = (Date.now() - t0) / 1000;
       if (b >= target && age < 10) { done(true, j.info); return; }
       if (age > 6) sawSilent = true;
+      // revenu sans la nouvelle version : on dit pourquoi (erreur notée par la carte)
+      if (sawSilent && age < 5 && b < target && e > 15) {
+        const err = j.info.update && j.info.update.error;
+        throw new Error(`le PixBleep a redémarré mais est resté en ${j.info.version}` + (err ? ` (${err})` : '') + '.'); }
+      if (!sawSilent && e > 40) throw new Error("le PixBleep n'a pas redémarré : l'ordre ne lui est pas parvenu. Débranchez-le et rebranchez-le, il s'installera tout seul.");
       if (phase === 1 && (sawSilent || e > 8)) phase = 2;
       if (phase === 2 && e > 45) phase = 3;
       if (phase >= 2 && sawSilent && age < 10 && e > 20) phase = 4;
