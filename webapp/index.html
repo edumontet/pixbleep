@@ -171,7 +171,7 @@ canvas{width:100%;display:block;image-rendering:auto}
     <span id="locallinks"><a href="/config">Réglages avancés</a> · <a href="/update">Mise à jour manuelle</a></span>
   </p>
 </main>
-<div id="busy"><div class="spin"></div><b id="busyt">Installation…</b><div class="bar"><i id="busyb"></i></div><small class="mut" id="busys"></small><small class="mut">Ne débranchez pas le PixBleep et restez sur cette page.</small></div>
+<div id="busy"><div class="spin"></div><b id="busyt">Installation…</b><div class="bar"><i id="busyb"></i></div><small class="mut" id="busys" style="white-space:pre-line"></small><small class="mut">Ne débranchez pas le PixBleep et restez sur cette page.</small></div>
 <div id="toast"></div>
 
 <script>
@@ -433,7 +433,7 @@ async function install(){
   if (!latest) return;
   if (REMOTE) {
     if (!confirm(`Installer PixBleep ${latest.version} ?\n\nLe PixBleep télécharge lui-même la mise à jour puis redémarre (environ 1 minute).`)) return;
-    await post('/api/update/run'); toast('Le PixBleep installe la mise à jour…'); return;
+    return installRemote();
   }
   if (!confirm(`Installer PixBleep ${latest.version} ?\n\nLe téléphone télécharge la mise à jour puis l'envoie au PixBleep, qui redémarre (environ 1 minute). Restez sur cette page.`)) return;
   const from = info.build;
@@ -460,11 +460,42 @@ async function install(){
     step('Redémarrage du PixBleep…', 0.85);
     const t0 = Date.now();
     while (Date.now() - t0 < 90000) {
-      await new Promise(z => setTimeout(z, 3000));
+      step(`Redémarrage du PixBleep… encore environ ${Math.max(0, 60 - Math.round((Date.now() - t0) / 1000))} s`, 0.85 + 0.13 * Math.min(1, (Date.now() - t0) / 60000));
+      await new Promise(z => setTimeout(z, 1000));
       try { const d = await (await fetch('/api/info', {cache:'no-store'})).json();
             if (d.build > from) { done(true, d); return; } } catch(e) {}
     }
     throw new Error('le PixBleep ne répond plus, débranchez-le et rebranchez-le');
+  } catch(e) { done(false, null, e.message); }
+}
+// Installation par Internet : on suit chaque étape grâce au relais, avec un décompte.
+async function installRemote(){
+  const from = info.build, target = latest.build, T = 120, t0 = Date.now();
+  installing = true; showUpdate();
+  $('busy').classList.add('show'); $('busyt').textContent = `Installation de la ${latest.version}…`;
+  const left = () => Math.max(0, T - Math.round((Date.now() - t0) / 1000));
+  const show = (txt, frac) => step(`${txt}\nEncore environ ${left()} s`, frac);
+  try {
+    show('1/4 · Envoi de l\'ordre au PixBleep…', 0.02);
+    await post('/api/update/run');
+    let phase = 1, sawSilent = false;
+    while (Date.now() - t0 < 240000) {
+      await new Promise(z => setTimeout(z, 1000));
+      let j = null; try { j = await (await tfetch(rUrl('info'), {cache:'no-store'}, 4000)).json(); } catch(e) {}
+      const age = j && j.age != null ? j.age : 999, b = j && j.info ? j.info.build : from;
+      const e = (Date.now() - t0) / 1000;
+      if (b >= target && age < 10) { done(true, j.info); return; }
+      if (age > 6) sawSilent = true;
+      if (phase === 1 && (sawSilent || e > 8)) phase = 2;
+      if (phase === 2 && e > 45) phase = 3;
+      if (phase >= 2 && sawSilent && age < 10 && e > 20) phase = 4;
+      const f = Math.min(0.97, e / T);
+      show(phase === 1 ? '1/4 · Le PixBleep reçoit l\'ordre…'
+         : phase === 2 ? '2/4 · Le PixBleep redémarre et télécharge la mise à jour sur GitHub…'
+         : phase === 3 ? '3/4 · Installation en cours (les LED restent éteintes)…'
+         : '4/4 · Redémarrage sur la nouvelle version…', f);
+    }
+    throw new Error('le PixBleep ne répond plus. Débranchez-le et rebranchez-le, il reprendra tout seul.');
   } catch(e) { done(false, null, e.message); }
 }
 function done(ok, d, msg){
