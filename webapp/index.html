@@ -192,7 +192,7 @@ const PURE_DEMO = ON_PAGES && !REMOTE;
 // N° de version de cette copie de l'appli (remplacé par GitHub à la publication)
 const APP_BUILD = parseInt('__APP_BUILD__') || 0;
 const rUrl = op => `${RELAY}/d/${encodeURIComponent(REMOTE.d)}/${op}?k=${encodeURIComponent(REMOTE.k)}`;
-let lastCmd = 0;
+let lastCmd = 0, posting = 0, lastPost = 0;
 const PAL = {C_USER:null, C_CYAN:'#38bdf8', C_AMBER:'#fbbf24', C_PINK:'#f472b6', C_MOON:'#fde68a', C_SEA:'#60a5fa', C_GREY:'#94a3b8', C_WHITE:'#eef1f6'};
 let info = null, busy = false, demo = false;
 const FONT_HEX = '000000000000005f00000007000700147f147f14242a7f2a12231308646236495522500005030000001c2241000041221c0014083e081408083e080800503000000808080808006060000020100804023e5149453e00427f400042615149462141454b311814127f1027454545393c4a49493001710905033649494936064949291e003636000000563600000814224100141414141400412214080201510906324979413e7e1111117e7f494949363e414141227f4141221c7f494949417f090909013e4149497a7f0808087f00417f41002040413f017f081422417f404040407f020c027f7f0408107f3e4141413e7f090909063e4151215e7f09192946464949493101017f01013f4040403f1f2040201f7f2018207f631408146307087008076151494543';
@@ -211,9 +211,12 @@ async function post(url, data){
     try { const r = await tfetch(rUrl('cmd'), {method:'POST', body: JSON.stringify({u:url, d:data||{}})}, 8000); return r.json(); }
     catch(e) { offline(); toast('Relais injoignable pour l\'instant'); throw e; }
   }
-  let r;
+  // Le PixBleep ne sert qu'une requête à la fois : l'aperçu en direct se met en pause
+  // le temps d'un réglage, sinon le réglage peut attendre ou se perdre.
+  let r; posting++;
   try { r = await tfetch(url, {method:'POST', body:new URLSearchParams(data||{})}, 8000); }
   catch(e) { offline(); toast('PixBleep injoignable pour l\'instant'); throw e; }
+  finally { posting--; lastPost = Date.now(); }
   if (r.status === 401) { toast('Mot de passe requis'); throw new Error('auth'); }
   return r.headers.get('content-type')?.includes('json') ? r.json() : null;
 }
@@ -643,7 +646,7 @@ const hex = c => [1,3,5].map(i => parseInt(c.substr(i,2),16));
 function hsl(h){ const f = n => { const k=(n+h/30)%12; return 255*(0.5-0.5*Math.max(-1,Math.min(k-3,9-k,1))); }; return [f(0),f(8),f(4)]; }
 
 function draw(frame){
-  const cw = cv.width / W, ch = cv.height / H, r = Math.min(cw,ch)*0.36;
+  const cw = cv.width / W, ch = cv.height / H, r = Math.min(cw,ch)*0.44;   // LED carrées, comme les cases du boîtier
   ctx.fillStyle = '#05060a'; ctx.fillRect(0,0,cv.width,cv.height);
   const k = 0.35 + 0.65 * Math.min(1, sim.bri / 100);          // luminosité perçue à l'écran
   for (let x = 0; x < W; x++) {
@@ -657,7 +660,7 @@ function draw(frame){
         ctx.shadowColor = `rgba(${R},${G},${B},${0.9*k})`; ctx.shadowBlur = r*1.6*k;
         ctx.fillStyle = `rgb(${R},${G},${B})`;
       } else { ctx.shadowBlur = 0; ctx.fillStyle = '#14171f'; }
-      ctx.beginPath(); ctx.arc(cx, cy, r, 0, 7); ctx.fill();
+      ctx.beginPath(); ctx.roundRect ? ctx.roundRect(cx - r, cy - r, 2*r, 2*r, r*0.18) : ctx.rect(cx - r, cy - r, 2*r, 2*r); ctx.fill();
     }
   }
   ctx.shadowBlur = 0;
@@ -672,10 +675,10 @@ function parseFrame(hx){
 }
 function gotFrame(hx){ const f = parseFrame(hx); if (f) mirror = {f, t: performance.now(), n: true}; }
 async function mirrorLoop(){
-  if (!demo && !REMOTE && !document.hidden && info) {
+  if (!demo && !REMOTE && !document.hidden && info && !posting && Date.now() - lastPost > 400) {
     try { gotFrame(await (await tfetch('/api/frame', {cache:'no-store'}, 2000)).text()); } catch(e) {}
   }
-  setTimeout(mirrorLoop, 120);
+  setTimeout(mirrorLoop, 150);
 }
 if (!ON_PAGES) mirrorLoop();
 function tick(t){

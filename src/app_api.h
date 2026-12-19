@@ -285,7 +285,7 @@ String frameHex() {
   }
   return o;
 }
-void handleAppFrame() { server.sendHeader("Cache-Control", "no-store"); server.send(200, "text/plain", frameHex()); }
+void handleAppFrame() { server.sendHeader("Cache-Control", "no-store"); server.sendHeader("Connection", "close"); server.send(200, "text/plain", frameHex()); }
 
 void registerAppRoutes() {
   server.on("/api/test",          HTTP_POST, handleAppTest);
