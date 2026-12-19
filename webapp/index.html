@@ -41,10 +41,11 @@ input[type=color]{width:56px;height:40px;border:0;background:none;padding:0}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .chips button{flex:0 0 auto;padding:6px 10px;background:#262b36;color:var(--txt);font-weight:500}
 .seg{display:flex;background:#0f1218;border:1px solid var(--line);border-radius:10px;padding:3px;gap:3px}
-.seg button{flex:1;background:none;color:var(--mut);font-weight:500;padding:9px 4px;font-size:.92em}
+.seg{flex-wrap:wrap}.seg button{flex:1 1 30%;background:none;color:var(--mut);font-weight:500;padding:9px 4px;font-size:.92em}
 .seg button.on{background:#262b36;color:var(--txt)}
 .ck{display:grid;grid-template-columns:1fr 1fr;gap:4px 12px;margin-top:6px}
 .ck label{display:flex;align-items:center;gap:8px;margin:4px 0}
+.pal{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:4px}.pal button{width:34px;height:34px;flex:0 0 auto;border-radius:50%;padding:0;border:3px solid transparent}.pal button.on{border-color:#fff}.pal input{width:40px;height:34px}
 .ck i{width:10px;height:10px;border-radius:50%;display:inline-block}
 select{font:inherit;padding:8px;border-radius:10px;border:1px solid var(--line);background:#0f1218;color:var(--txt)}
 .ok{color:var(--ok)}.warn{color:var(--warn)}
@@ -99,9 +100,13 @@ canvas{width:100%;display:block;image-rendering:auto}
 
   <section class="card">
     <h2>Ce qui s'affiche</h2>
-    <div class="seg" id="modes"><button data-m="0">Défilement</button><button data-m="1">Heure fixe</button><button data-m="2">Heure + infos</button><button data-m="3">Écrans fixes</button></div>
+    <div class="seg" id="modes"><button data-m="0">Défilement</button><button data-m="1">Heure fixe</button><button data-m="2">Heure + infos</button><button data-m="3">Écrans fixes</button><button data-m="4">Heure en grand</button></div>
     <p class="mut" id="modetx" style="margin:8px 0 0;font-size:.9em"></p>
     <div class="sw" id="everyrow"><span>Faire défiler les infos</span><select id="every"><option value="1">chaque minute</option><option value="2">toutes les 2 min</option><option value="5">toutes les 5 min</option><option value="10">toutes les 10 min</option><option value="15">toutes les 15 min</option><option value="30">toutes les 30 min</option><option value="60">toutes les heures</option></select></div>
+    <div id="bigrow">
+      <label>Les secondes passent toutes les <span id="bsecv">15</span> s <small>(0 = jamais)</small></label><input type="range" id="bsec" min="0" max="30">
+      <div id="bigcols"></div>
+    </div>
     <div id="psecrow"><label>Durée de chaque écran : <span id="psecv">5</span> s <small>(l'heure reste deux fois plus longtemps)</small></label><input type="range" id="psec" min="2" max="20"></div>
     <div id="inforow">
       <label style="margin-top:12px">Infos à afficher</label>
@@ -219,7 +224,7 @@ const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','
 function render(d){
   info = d;
   Object.assign(sim, {bri:d.bri, spd:d.spd, color:d.color, rbow:d.rbow, h24:d.h24, temp:d.temp, wcode:d.wcode, city:d.city, messages:d.messages,
-    mode:d.mode ?? sim.mode, psec:d.psec ?? sim.psec, tcode:d.tcode ?? -1, w20:d.w20 ?? -1, info:d.info ?? sim.info, every:d.every ?? sim.every, multi:d.multi ?? sim.multi, port:d.port || sim.port,
+    mode:d.mode ?? sim.mode, kh:d.kh || sim.kh, km:d.km || sim.km, ks:d.ks || sim.ks, bsec:d.bsec ?? sim.bsec, psec:d.psec ?? sim.psec, tcode:d.tcode ?? -1, w20:d.w20 ?? -1, info:d.info ?? sim.info, every:d.every ?? sim.every, multi:d.multi ?? sim.multi, port:d.port || sim.port,
     ty:d.ty || null, tt:d.tt || null, pm:d.pm || null, bm:d.bm || null, coef:d.coef || 0});
   if (!$('msg').value.trim()) lastDraft = null;
   $('dot').classList.toggle('on', !demo); $('conn').textContent = demo ? (PURE_DEMO ? 'démo' : 'recherche…') : 'connecté';
@@ -274,7 +279,8 @@ function demoPost(url, d){
     for (const k of ['bri','spd']) if (k in d) sim[k] = +d[k];
     for (const k of ['rbow','h24']) if (k in d) sim[k] = d[k] == 1;
     if (d.color) sim.color = d.color; if (d.city) sim.city = d.city; if (d.port) sim.port = d.port;
-    for (const k of ['mode','info','every','psec']) if (k in d) sim[k] = +d[k];
+    for (const k of ['mode','info','every','psec','bsec']) if (k in d) sim[k] = +d[k];
+    for (const k of ['kh','km','ks']) if (d[k]) sim[k] = d[k];
     if ('multi' in d) sim.multi = d.multi == 1;
   }
   if (sim.messages.length > 16) sim.messages.shift();
@@ -326,7 +332,7 @@ $('clear').onclick = async () => { if (!confirm('Effacer tous les messages ?')) 
 
 let deb;
 function setting(k, v){
-  if (['bri','spd','mode','info','every','psec'].includes(k)) sim[k] = +v; else if (['rbow','h24','multi'].includes(k)) sim[k] = v == 1; else sim[k] = v;
+  if (['bri','spd','mode','info','every','psec','bsec'].includes(k)) { sim[k] = +v; if (k === 'bsec' || k === 'mode') bigT0 = performance.now(); } else if (['rbow','h24','multi'].includes(k)) sim[k] = v == 1; else sim[k] = v;
   if (["mode","info","multi"].includes(k)) { showDisplay(); if (k === "mode" && +v === 3) { pageI = 0; pageScroll = false; pageT = performance.now(); } else startSimInfo(); }
   if (k==='h24') lastDraft = null;
   busy = true; clearTimeout(deb); deb = setTimeout(async()=>{ await post('/api/settings', {[k]:v}); busy=false; }, 250); }
@@ -350,15 +356,30 @@ $('savePort').onclick = async () => { await post('/api/settings', {port:$('port'
 const MODETX = ['Tout défile en continu : heure, infos cochées et messages.',
   'L\'heure reste fixe (heures en cyan, minutes en jaune, secondes sur la ligne du bas). Les messages passent quand vous en envoyez un.',
   'L\'heure reste fixe, puis les infos cochées et vos messages défilent une fois.',
-  'Rien ne défile : l\'heure, puis la température, le temps de demain, la lune… chacun sur son écran. Seules les infos trop longues (date, marée, messages) passent en défilant.'];
+  'Rien ne défile : l\'heure, puis la température, le temps de demain, la lune… chacun sur son écran. Seules les infos trop longues (date, marée, messages) passent en défilant.',
+  'L\'heure et les minutes en grand chiffres arrondis sur toute la matrice. De temps en temps, l\'heure glisse vers le haut pour montrer les secondes. Les messages passent quand vous en envoyez un.'];
+// ---- Heure en grand : couleurs au choix ----
+const BIGPAL = ['#38bdf8','#fbbf24','#f472b6','#4ade80','#a78bfa','#fb923c','#f87171','#ffffff','#22d3ee'];
+const BIGK = [['kh','Heures'],['km','Minutes'],['ks','Secondes']];
+$('bigcols').innerHTML = BIGK.map(([k,t]) => `<label>${t}</label><div class="pal" data-k="${k}">` +
+  BIGPAL.map(c => `<button data-c="${c}" style="background:${c}" aria-label="${t} ${c}"></button>`).join('') +
+  `<input type="color" aria-label="${t} : autre couleur"></div>`).join('');
+$('bigcols').onclick = e => { const c = e.target.dataset.c, k = e.target.closest('.pal')?.dataset.k; if (c && k) { setting(k, c); showDisplay(); } };
+$('bigcols').oninput = e => { const k = e.target.closest('.pal')?.dataset.k; if (k && e.target.type === 'color') setting(k, e.target.value); };
+$('bsec').oninput = e => { $('bsecv').textContent = e.target.value; setting('bsec', e.target.value); };
 function showDisplay(){
   $('modes').querySelectorAll('button').forEach(b => b.classList.toggle('on', +b.dataset.m === sim.mode));
   $('modetx').textContent = MODETX[sim.mode] || '';
   $('everyrow').style.display = sim.mode === 2 ? '' : 'none';
   $('psecrow').style.display = sim.mode === 3 ? '' : 'none';
   $('psec').value = sim.psec; $('psecv').textContent = sim.psec;
-  $('inforow').style.display = sim.mode === 1 ? 'none' : '';
-  $('preview').parentNode.style.display = sim.mode === 1 ? 'none' : '';
+  $('inforow').style.display = sim.mode === 1 || sim.mode === 4 ? 'none' : '';
+  $('preview').parentNode.style.display = sim.mode === 1 || sim.mode === 4 ? 'none' : '';
+  $('bigrow').style.display = sim.mode === 4 ? '' : 'none';
+  $('bsec').value = sim.bsec; $('bsecv').textContent = sim.bsec;
+  $('bigcols').querySelectorAll('.pal').forEach(p => { const v = (sim[p.dataset.k] || '').toLowerCase();
+    p.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.c === v));
+    if (document.activeElement !== p.querySelector('input')) p.querySelector('input').value = v || '#000000'; });
   $('every').value = sim.every; $('multi').checked = sim.multi;
   $('infos').querySelectorAll('input').forEach(x => x.checked = !!(sim.info & +x.dataset.b));
 }
@@ -513,7 +534,7 @@ function buildCols(){
   for (const m of sim.messages) { text(a, m); blank(a, 4); }
   blank(a, W); return a;
 }
-const sim = { bri:40, spd:45, color:'#00a0ff', rbow:false, h24:true, temp:8, wcode:2, city:'Rennes',
+const sim = { kh:'#38bdf8', km:'#fbbf24', ks:'#f472b6', bsec:15, bri:40, spd:45, color:'#00a0ff', rbow:false, h24:true, temp:8, wcode:2, city:'Rennes',
   messages:['Bonjour !'], mode:2, psec:5, tcode:61, w20:3, info:63, every:1, multi:true, port:'Saint-Malo', ty:[9,4], tt:[11,6], pm:'14:32', bm:'20:51', coef:78 };
 let simInfo = true, lastMin = -1;
 function startSimInfo(){ if (sim.mode === 3) { nextPage(sim.messages.length ? 8 : 0); return; } simInfo = true; cols = buildCols(); pos = 0; }
@@ -553,6 +574,21 @@ function nextPage(force){
     if (a.length > W) { blank(a, W); cols = a; pageScroll = true; return; }
   }
   pageI = 0; pageScroll = false;
+}
+// mode 4 « heure en grand » (même dessin que le firmware)
+const BIGF = {0:['.#.','#.#','#.#','#.#','#.#','#.#','.#.'],1:['.#.','##.','.#.','.#.','.#.','.#.','###'],2:['.#.','#.#','..#','.#.','#..','#..','###'],3:['##.','..#','..#','.#.','..#','..#','##.'],4:['#.#','#.#','#.#','###','..#','..#','..#'],5:['###','#..','##.','..#','..#','#.#','.#.'],6:['.#.','#..','#..','##.','#.#','#.#','.#.'],7:['###','..#','..#','.#.','.#.','#..','#..'],8:['.#.','#.#','#.#','.#.','#.#','#.#','.#.'],9:['.#.','#.#','#.#','.##','..#','..#','.#.']};
+let bigT0 = 0;
+function bigFrame(t){
+  const f = Array.from({length:W}, () => Array(H).fill(null)), d = new Date();
+  let h = d.getHours(); if (!sim.h24) h = h % 12 || 12;
+  let off = 0;
+  if (sim.bsec) { const n = sim.bsec*1000, ph = (t - bigT0) % (n + 5000);
+    if (ph >= n) { const k = ph - n; off = k < 700 ? Math.round(k*7/700) : k < 4300 ? 7 : 7 - Math.round((k-4300)*7/700); } }
+  const dg = (x0, y0, n, c) => { if (n < 0) return; BIGF[n].forEach((row, r) => { const y = y0 + r; if (y < 0 || y >= H) return; [...row].forEach((ch, cx) => { if (ch === '#') f[x0+cx][y] = c; }); }); };
+  dg(0, -off, (sim.h24 || h >= 10) ? Math.floor(h/10) : -1, sim.kh); dg(4, -off, h % 10, sim.kh);
+  dg(7, -off, Math.floor(d.getMinutes()/10), sim.km); dg(11, -off, d.getMinutes() % 10, sim.km);
+  if (off) { dg(3, 7 - off, Math.floor(d.getSeconds()/10), sim.ks); dg(8, 7 - off, d.getSeconds() % 10, sim.ks); }
+  return f;
 }
 function clockFrame(){        // heure fixe style A -> tableau [x][y] de couleurs
   const f = Array.from({length:W}, () => Array(H).fill(null)), d = new Date();
@@ -629,7 +665,7 @@ function tick(t){
     requestAnimationFrame(tick); return;
   }
   const scrolling = draft || sim.mode === 0 || simInfo;
-  if (!scrolling) { if (t - last >= 200) { last = t; draw(clockFrame()); } }
+  if (!scrolling) { if (sim.mode === 4) { if (t - last >= 40) { last = t; draw(bigFrame(t)); } } else if (t - last >= 200) { last = t; draw(clockFrame()); } }
   else if (t - last >= sim.spd) { pos += (t - last > 300 ? 1 : Math.min(20, Math.max(1, Math.floor((t - last) / sim.spd)))); last = t;
     if (pos >= cols.length) { pos = 0; if (simInfo && !draft) { simInfo = false; } cols = buildCols(); }
     if (sim.mode !== 0 && simInfo && cols.length <= 2*W) simInfo = false;

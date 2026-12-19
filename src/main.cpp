@@ -79,7 +79,9 @@ struct Config {
   String  tz, city, hostname, otaPass;
   String  rkey;         // code secret de l'accès par Internet
   bool    remote;       // accès par Internet activé
-  uint8_t mode;         // 0 = défilement, 1 = heure fixe, 2 = heure fixe + infos, 3 = écrans fixes
+  uint8_t mode;         // 0 = défilement, 1 = heure fixe, 2 = heure fixe + infos, 3 = écrans fixes, 4 = heure en grand
+  uint8_t bigH[3], bigM[3], bigS[3];   // mode 4 : couleurs heures / minutes / secondes
+  uint8_t bigSec;       // mode 4 : les secondes passent toutes les N s (0 = jamais)
   uint8_t pageSec;      // mode 3 : durée de chaque écran (s)
   uint8_t info;         // infos affichées (bits INF_*)
   uint8_t every;        // mode 2 : infos toutes les N minutes
@@ -125,6 +127,16 @@ uint32_t lastStep = 0, marqueeBuiltAt = 0;
 // ---------------------------------------------------------------------------
 // Configuration & messages en LittleFS (JSON)
 // ---------------------------------------------------------------------------
+// « #38bdf8 » <-> {0x38,0xbd,0xf8}
+bool hexToRgb(const char *s, uint8_t o[3]) {
+  if (*s == '#') s++;
+  if (strlen(s) != 6) return false;
+  long v = strtol(s, nullptr, 16);
+  o[0] = (v >> 16) & 0xFF; o[1] = (v >> 8) & 0xFF; o[2] = v & 0xFF;
+  return true;
+}
+String rgbToHex(const uint8_t c[3]) { char b[8]; snprintf(b, sizeof(b), "#%02x%02x%02x", c[0], c[1], c[2]); return b; }
+
 void setDefaults() {
   cfg.w = DEFAULT_MATRIX_W; cfg.h = DEFAULT_MATRIX_H;
   cfg.serpentine = DEFAULT_SERPENTINE; cfg.flipY = false;
@@ -138,6 +150,10 @@ void setDefaults() {
   char hn[24]; snprintf(hn, sizeof(hn), "pixbleep-%06x", ESP.getChipId()); cfg.hostname = hn;
   cfg.otaPass = DEFAULT_OTA_PASS;
   cfg.rkey = ""; cfg.remote = true;
+  cfg.bigH[0] = 0x38; cfg.bigH[1] = 0xbd; cfg.bigH[2] = 0xf8;   // cyan
+  cfg.bigM[0] = 0xfb; cfg.bigM[1] = 0xbf; cfg.bigM[2] = 0x24;   // jaune
+  cfg.bigS[0] = 0xf4; cfg.bigS[1] = 0x72; cfg.bigS[2] = 0xb6;   // rose
+  cfg.bigSec = 15;
   cfg.mode = 2; cfg.pageSec = 5; cfg.info = 0x7F; cfg.every = 1; cfg.multi = true;
   cfg.port = "Saint-Malo"; cfg.portLat = 48.6493f; cfg.portLon = -2.0257f;
 }
@@ -163,6 +179,8 @@ void loadConfig() {
     cfg.hostname = (const char*)(d["host"] | cfg.hostname.c_str());
     cfg.otaPass = (const char*)(d["ota"] | cfg.otaPass.c_str());
     cfg.rkey = (const char*)(d["rkey"] | ""); cfg.remote = d["remote"] | cfg.remote;
+    hexToRgb(d["kh"] | "", cfg.bigH); hexToRgb(d["km"] | "", cfg.bigM); hexToRgb(d["ks"] | "", cfg.bigS);
+    cfg.bigSec = d["bsec"] | cfg.bigSec;
     cfg.mode = d["mode"] | cfg.mode; cfg.info = d["info"] | cfg.info; cfg.pageSec = d["psec"] | cfg.pageSec;
     if ((d["cv"] | 0) < 2) { cfg.h24 = true; cfg.info |= 0x40; }   // passage en 24 h, nouvelle info « dans 20 min »
     if ((d["cv"] | 0) < 5) {   // câblage d'Eric vérifié sur photo (19 déc. 2026)
@@ -179,7 +197,8 @@ void loadConfig() {
   if (cfg.first > 50) cfg.first = 0;
   if (cfg.leds < cfg.first + cfg.w * cfg.h || cfg.leds > MAXLEDS) cfg.leds = (cfg.first + cfg.w * cfg.h > 100) ? cfg.first + cfg.w * cfg.h : 100;
   if (cfg.scrollMs < 1 || cfg.scrollMs > 300) cfg.scrollMs = 45;
-  if (cfg.mode > 3) cfg.mode = 2;
+  if (cfg.mode > 4) cfg.mode = 2;
+  if (cfg.bigSec > 30) cfg.bigSec = 15;
   if (cfg.pageSec < 2 || cfg.pageSec > 60) cfg.pageSec = 5;
   if (cfg.every < 1 || cfg.every > 60) cfg.every = 1;
 }
@@ -195,6 +214,7 @@ void saveConfig() {
   d["rkey"] = cfg.rkey; d["remote"] = cfg.remote;
   d["fend"] = cfg.fromEnd; d["leds"] = cfg.leds; d["first"] = cfg.first;
   d["cv"] = 5; d["psec"] = cfg.pageSec;
+  d["kh"] = rgbToHex(cfg.bigH); d["km"] = rgbToHex(cfg.bigM); d["ks"] = rgbToHex(cfg.bigS); d["bsec"] = cfg.bigSec;
   d["mode"] = cfg.mode; d["info"] = cfg.info; d["every"] = cfg.every; d["multi"] = cfg.multi;
   d["port"] = cfg.port; d["plat"] = cfg.portLat; d["plon"] = cfg.portLon;
   File f = LittleFS.open("/config.json", "w");
@@ -778,6 +798,7 @@ void loop() {
   if (!scrollingNow()) {
     if (cfg.mode == 3) { pageLoop(); return; }
     if (cfg.mode == 2 && infoDue()) { startInfo(); return; }
+    if (cfg.mode == 4) { if (now - lastStep >= 40) { lastStep = now; renderBig(); } return; }
     if (now - lastStep >= 100) { lastStep = now; renderClock(); }
     return;
   }

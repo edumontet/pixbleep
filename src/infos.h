@@ -269,6 +269,49 @@ void renderClock() {
 }
 
 // ---------------------------------------------------------------------------
+// Mode 4 « heure en grand » : chiffres arrondis 3×7 sur toute la matrice, sans
+// secondes. Toutes les N s, l'heure glisse vers le haut, les secondes arrivent en
+// grand ~3,6 s, puis l'heure revient (maquette validée par Eric le 19 déc. 2026).
+// ---------------------------------------------------------------------------
+static const char BIGF[10][7][4] = {
+  {".#.","#.#","#.#","#.#","#.#","#.#",".#."}, {".#.","##.",".#.",".#.",".#.",".#.","###"},
+  {".#.","#.#","..#",".#.","#..","#..","###"}, {"##.","..#","..#",".#.","..#","..#","##."},
+  {"#.#","#.#","#.#","###","..#","..#","..#"}, {"###","#..","##.","..#","..#","#.#",".#."},
+  {".#.","#..","#..","##.","#.#","#.#",".#."}, {"###","..#","..#",".#.",".#.","#..","#.."},
+  {".#.","#.#","#.#",".#.","#.#","#.#",".#."}, {".#.","#.#","#.#",".##","..#","..#",".#."}};
+
+void bigDigit(int x0, int y0, int d, const uint8_t *c) {
+  if (d < 0) return;
+  for (int r = 0; r < 7; r++) {
+    int y = y0 + r; if (y < 0 || y >= cfg.h) continue;
+    for (int cx = 0; cx < 3; cx++) if (BIGF[d][r][cx] == '#') fbSet(x0 + cx, y, c[0], c[1], c[2]);
+  }
+}
+
+uint32_t bigT0 = 0;   // début du cycle « heure → secondes »
+void renderBig() {
+  fbClear();
+  time_t now = time(nullptr); struct tm *t = localtime(&now);
+  int h = t->tm_hour;
+  if (!cfg.h24) { h %= 12; if (!h) h = 12; }
+  int off = 0;   // décalage vers le haut, en lignes (0 = heure, 7 = secondes)
+  if (cfg.bigSec) {
+    uint32_t n = cfg.bigSec * 1000UL, ph = (millis() - bigT0) % (n + 5000UL);
+    if (ph >= n) {
+      uint32_t k = ph - n;
+      off = k < 700 ? (k * 7 + 350) / 700 : k < 4300 ? 7 : 7 - (int)(((k - 4300) * 7 + 350) / 700);
+    }
+  }
+  int x0 = (cfg.w - 14) / 2; if (x0 < 0) x0 = 0;
+  bigDigit(x0 + 0,  -off, (cfg.h24 || h >= 10) ? h / 10 : -1, cfg.bigH);
+  bigDigit(x0 + 4,  -off, h % 10, cfg.bigH);
+  bigDigit(x0 + 7,  -off, t->tm_min / 10, cfg.bigM);
+  bigDigit(x0 + 11, -off, t->tm_min % 10, cfg.bigM);
+  if (off) { bigDigit(x0 + 3, 7 - off, t->tm_sec / 10, cfg.bigS); bigDigit(x0 + 8, 7 - off, t->tm_sec % 10, cfg.bigS); }
+  fbFlush();
+}
+
+// ---------------------------------------------------------------------------
 // Mode 3 « écrans fixes » : l'heure, puis chaque info sur son propre écran,
 // sans défilement quand elle tient dans 14 colonnes (chiffres 3×5 + icône).
 // Une info trop longue (date, marée…) défile une fois.

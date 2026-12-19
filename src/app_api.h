@@ -65,6 +65,7 @@ String appInfoJson(bool withFrame = false) {
   char col[8]; snprintf(col, sizeof(col), "#%02x%02x%02x", cfg.r, cfg.g, cfg.b);
   d["color"]   = col;
   d["mode"]  = cfg.mode;
+  d["kh"] = rgbToHex(cfg.bigH); d["km"] = rgbToHex(cfg.bigM); d["ks"] = rgbToHex(cfg.bigS); d["bsec"] = cfg.bigSec;
   d["info"]  = cfg.info;
   d["every"] = cfg.every;
   d["psec"]  = cfg.pageSec;
@@ -136,7 +137,11 @@ void handleAppSettings() {
     String c = argGet("city"); c.trim();
     if (c.length() && c != cfg.city) { cfg.city = c; wxGeocoded = false; wxLastFetch = 0; wxTemp = NAN; }
   }
-  if (argHas("mode"))  { cfg.mode = constrain(argGet("mode").toInt(), 0, 3); infoActive = false; pagePos = 0; pageScroll = false; pageStart = millis(); }
+  if (argHas("kh")) hexToRgb(argGet("kh").c_str(), cfg.bigH);
+  if (argHas("km")) hexToRgb(argGet("km").c_str(), cfg.bigM);
+  if (argHas("ks")) hexToRgb(argGet("ks").c_str(), cfg.bigS);
+  if (argHas("bsec")) { cfg.bigSec = constrain(argGet("bsec").toInt(), 0, 30); bigT0 = millis(); }
+  if (argHas("mode"))  { cfg.mode = constrain(argGet("mode").toInt(), 0, 4); bigT0 = millis(); infoActive = false; pagePos = 0; pageScroll = false; pageStart = millis(); }
   if (argHas("psec"))  cfg.pageSec = constrain(argGet("psec").toInt(), 2, 60);
   if (argHas("info"))  cfg.info  = argGet("info").toInt() & INF_ALL;
   if (argHas("every")) cfg.every = constrain(argGet("every").toInt(), 1, 60);
