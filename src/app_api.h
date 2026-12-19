@@ -29,7 +29,16 @@ String jsonEscape(const String &s) {
 // par Internet via le relais (remoteArgs, voir remote.h).
 JsonObject *remoteArgs = nullptr;
 bool   argHas(const char *k) { return remoteArgs ? !(*remoteArgs)[k].isNull() : server.hasArg(k); }
-String argGet(const char *k) { return remoteArgs ? String((const char *)((*remoteArgs)[k] | "")) : server.arg(k); }
+// Par Internet, une valeur peut arriver en nombre (ex. {"abri":1}) : on la remet en texte,
+// sinon elle valait "" → 0 (la case « Automatique » se décochait toute seule).
+String argGet(const char *k) {
+  if (!remoteArgs) return server.arg(k);
+  JsonVariant v = (*remoteArgs)[k];
+  if (v.isNull()) return "";
+  if (v.is<const char *>()) return String(v.as<const char *>());
+  if (v.is<bool>()) return v.as<bool>() ? "1" : "0";
+  String o; serializeJson(v, o); return o;
+}
 void sendJsonOk() { if (!remoteArgs) server.send(200, "application/json", "{\"ok\":true}"); }
 
 void handleAppIndex() {

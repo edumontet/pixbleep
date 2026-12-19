@@ -243,7 +243,9 @@ async function post(url, data){
   if (demo) return demoPost(url, data || {});
   if (REMOTE) {
     lastCmd = Date.now();
-    try { const r = await tfetch(rUrl('cmd'), {method:'POST', body: JSON.stringify({u:url, d:data||{}})}, 8000); return r.json(); }
+    // valeurs en texte, comme en local (une carte plus ancienne lit un nombre comme 0)
+    const d = Object.fromEntries(Object.entries(data || {}).map(([k, v]) => [k, String(v)]));
+    try { const r = await tfetch(rUrl('cmd'), {method:'POST', body: JSON.stringify({u:url, d})}, 8000); return r.json(); }
     catch(e) { offline(); toast('Relais injoignable pour l\'instant'); throw e; }
   }
   // Le PixBleep ne sert qu'une requête à la fois : l'aperçu en direct se met en pause
@@ -372,12 +374,14 @@ $('clear').onclick = async () => { if (!confirm('Effacer tous les messages ?')) 
   const b=document.createElement('button'); b.textContent=t; b.onclick=()=>{ $('msg').value=t; $('msg').focus(); }; $('chips').appendChild(b);
 });
 
-let deb;
+let deb, pend = {};
 function setting(k, v){
   if (['bri','spd','mode','info','every','psec','bsec'].includes(k)) { sim[k] = +v; if (k === 'bsec' || k === 'mode') bigT0 = performance.now(); } else if (['rbow','h24','multi'].includes(k)) sim[k] = v == 1; else sim[k] = v;
   if (["mode","info","multi"].includes(k)) { showDisplay(); if (k === "mode" && +v === 3) { pageI = 0; pageScroll = false; pageT = performance.now(); } else startSimInfo(); }
   if (k==='h24') lastDraft = null;
-  busy = true; clearTimeout(deb); deb = setTimeout(async()=>{ await post('/api/settings', {[k]:v}); busy=false; }, 250); }
+  // on regroupe les réglages touchés coup sur coup (avant, le 2e annulait l'envoi du 1er)
+  pend[k] = v; busy = true; clearTimeout(deb);
+  deb = setTimeout(async()=>{ const d = pend; pend = {}; try { await post('/api/settings', d); } finally { busy = false; } }, 250); }
 $('bri').oninput   = e => { $('briv').textContent = e.target.value; setting('bri', e.target.value); };
 // ---- Luminosité automatique (photorésistance) ----
 let L = null;            // dernier état reçu de la carte
