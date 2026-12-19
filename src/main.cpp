@@ -323,6 +323,9 @@ void ldrLoop() {
   ldrLast = now;
   ldrRaw = analogRead(A0);
   ldrAvg = ldrAvg < 0 ? ldrRaw : ldrAvg + (ldrRaw - ldrAvg) * 0.25f;   // anti-parasites
+  static uint32_t logAt = 0;   // diagnostic au moniteur série (115200 bauds), toutes les 2 s
+  if (now - logAt > 2000) { logAt = now;
+    Serial.printf("LDR A0=%u moy=%d lumiere=%d%% auto=%d led=%u\n", ldrRaw, (int)ldrAvg, lightPercent(), cfg.autoBri, currentBrightness()); }
   if (!cfg.autoBri) { autoLevel = -1; return; }
   // réactivité 1..10 : de ~30 s à ~0,3 s pour suivre un changement de lumière
   static const float K[11] = {0, 0.003f, 0.006f, 0.012f, 0.02f, 0.035f, 0.06f, 0.1f, 0.18f, 0.35f, 1.0f};
