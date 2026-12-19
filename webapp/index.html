@@ -184,6 +184,8 @@ const REMOTE = (() => {
   try { return JSON.parse(localStorage.getItem('pixbleep.remote')); } catch(e) { return null; }
 })();
 const PURE_DEMO = ON_PAGES && !REMOTE;
+// N° de version de cette copie de l'appli (remplacé par GitHub à la publication)
+const APP_BUILD = parseInt('__APP_BUILD__') || 0;
 const rUrl = op => `${RELAY}/d/${encodeURIComponent(REMOTE.d)}/${op}?k=${encodeURIComponent(REMOTE.k)}`;
 let lastCmd = 0;
 const PAL = {C_USER:null, C_CYAN:'#38bdf8', C_AMBER:'#fbbf24', C_PINK:'#f472b6', C_MOON:'#fde68a', C_SEA:'#60a5fa', C_GREY:'#94a3b8', C_WHITE:'#eef1f6'};
@@ -672,6 +674,18 @@ $('rms').oninput = e => { $('rmsv').textContent = (e.target.value / 10).toLocale
 $('rstart').onclick = async () => { const ms = $('rms').value * 100; allT = null; rowSim(ms);
   await post('/api/test', {type:'rows', ms}); toast(demo ? 'Test simulé sur l\'aperçu' : 'Test des rangées lancé : regardez la guirlande'); };
 $('rstop').onclick = async () => { rowT = null; $('mode').textContent = "Ce qu'affiche votre PixBleep"; await post('/api/test', {stop:1}); toast('Test arrêté'); };
+// Appli Internet / démo : dès qu'une nouvelle version est publiée, on se recharge tout seul
+async function pagesCheck(){
+  if (!ON_PAGES || !APP_BUILD || installing) return;
+  try {
+    const m = await (await tfetch('../firmware/manifest.json?t=' + Date.now(), {cache:'no-store'}, 6000)).json();
+    if (m.build > APP_BUILD && sessionStorage.getItem('pixbleep.reloaded') != m.build) {
+      sessionStorage.setItem('pixbleep.reloaded', m.build); location.reload();
+    }
+  } catch(e) {}
+}
+pagesCheck(); setInterval(pagesCheck, 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) pagesCheck(); });
 refresh().then(checkLatest);
 // toutes les 10 s, ou toutes les 4 s tant qu'on cherche le PixBleep
 (function loop(){ setTimeout(() => refresh().finally(loop), REMOTE ? 1500 : demo && !PURE_DEMO ? 4000 : 10000); })();

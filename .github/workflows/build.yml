@@ -50,6 +50,8 @@ jobs:
           cat > _site/firmware/manifest.json <<JSON
           {"version":"1.1.${{ github.run_number }}","build":${{ github.run_number }},"bin":"pixbleep-d1mini.bin","commit":"${GITHUB_SHA::7}","date":"$(date -u +%FT%TZ)"}
           JSON
+          sed -i 's/__APP_BUILD__/${{ github.run_number }}/' _site/app/index.html _site/demo/index.html
+          grep -c "parseInt('${{ github.run_number }}')" _site/app/index.html
           cat _site/firmware/manifest.json
       - uses: actions/upload-artifact@v4
         with:

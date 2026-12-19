@@ -1,7 +1,7 @@
 // Service worker du site PixBleep (GitHub Pages) : le lanceur et la démo
 // s'ouvrent même sans connexion. Réseau d'abord (pour avoir la dernière
 // version), copie locale si le réseau ne répond pas en 3 s.
-const CACHE = 'pixbleep-v2';
+const CACHE = 'pixbleep-v3';
 const FILES = ['./', './index.html', './manifest.webmanifest', './demo/', './demo/index.html',
   './demo/icon.png', './app/', './app/index.html', './app/icon.png', './app/apple-touch-icon.png', './demo/apple-touch-icon.png', './icons/icon-32.png', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png'];
 self.addEventListener('install', e => {
@@ -16,7 +16,8 @@ self.addEventListener('fetch', e => {
   e.respondWith((async () => {
     const c = await caches.open(CACHE);
     try {
-      const r = await Promise.race([fetch(e.request), new Promise((_, rej) => setTimeout(() => rej(new Error('lent')), 3000))]);
+      // cache: 'no-cache' : on ne prend jamais la copie du navigateur (GitHub la garde 10 min)
+      const r = await Promise.race([fetch(e.request, {cache: 'no-cache'}), new Promise((_, rej) => setTimeout(() => rej(new Error('lent')), 6000))]);
       if (r.ok) c.put(e.request, r.clone());
       return r;
     } catch (err) {
