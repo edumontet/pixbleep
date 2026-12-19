@@ -67,6 +67,8 @@ String urlEncode(const String &s);
 struct Config {
   uint8_t w, h;
   bool    serpentine, flipX, flipY;
+  bool    fromEnd;      // A1 (en haut à gauche) = DERNIÈRE LED du ruban
+  uint8_t leds;         // nombre total de LED sur le ruban (≥ w×h)
   uint8_t colorOrder;   // 0=RGB 1=RBG 2=GRB 3=GBR 4=BRG 5=BGR
   uint8_t brightness;   // 0..255
   uint16_t maxMa;       // plafond de courant estimé (mA)
@@ -123,6 +125,7 @@ uint32_t lastStep = 0, marqueeBuiltAt = 0;
 void setDefaults() {
   cfg.w = DEFAULT_MATRIX_W; cfg.h = DEFAULT_MATRIX_H;
   cfg.serpentine = DEFAULT_SERPENTINE; cfg.flipX = false; cfg.flipY = false;
+  cfg.fromEnd = true; cfg.leds = 100;   // câblage d'Eric : A1 = LED 99, … G14 = LED 2, LED 0-1 hors grille
   cfg.colorOrder = 0; cfg.brightness = 40; cfg.maxMa = 1500;
   cfg.r = 0; cfg.g = 160; cfg.b = 255; cfg.scrollMs = 45;
   cfg.h24 = true; cfg.rainbow = false;
@@ -142,6 +145,7 @@ void loadConfig() {
     cfg.w = d["w"] | cfg.w; cfg.h = d["h"] | cfg.h;
     cfg.serpentine = d["serp"] | cfg.serpentine;
     cfg.flipX = d["flipx"] | cfg.flipX; cfg.flipY = d["flipy"] | cfg.flipY;
+    cfg.fromEnd = d["fend"] | cfg.fromEnd; cfg.leds = d["leds"] | cfg.leds;
     cfg.colorOrder = d["ord"] | cfg.colorOrder;
     cfg.brightness = d["bri"] | cfg.brightness;
     cfg.maxMa = d["mA"] | cfg.maxMa;
@@ -154,6 +158,9 @@ void loadConfig() {
     cfg.otaPass = (const char*)(d["ota"] | cfg.otaPass.c_str());
     cfg.mode = d["mode"] | cfg.mode; cfg.info = d["info"] | cfg.info; cfg.pageSec = d["psec"] | cfg.pageSec;
     if ((d["cv"] | 0) < 2) { cfg.h24 = true; cfg.info |= 0x40; }   // passage en 24 h, nouvelle info « dans 20 min »
+    if ((d["cv"] | 0) < 3) {   // câblage validé par Eric le 19 déc. 2026 : serpentin depuis la fin du ruban
+      cfg.serpentine = true; cfg.flipX = false; cfg.flipY = false; cfg.fromEnd = true; cfg.leds = 100;
+    }
     cfg.every = d["every"] | cfg.every; cfg.multi = d["multi"] | cfg.multi;
     cfg.port = (const char*)(d["port"] | cfg.port.c_str());
     cfg.portLat = d["plat"] | cfg.portLat; cfg.portLon = d["plon"] | cfg.portLon;
@@ -162,6 +169,7 @@ void loadConfig() {
   if (cfg.w < 1 || cfg.w > 60) cfg.w = DEFAULT_MATRIX_W;
   if (cfg.h < 1 || cfg.h > 20) cfg.h = DEFAULT_MATRIX_H;
   if ((int)cfg.w * cfg.h > MAXLEDS) { cfg.w = DEFAULT_MATRIX_W; cfg.h = DEFAULT_MATRIX_H; }
+  if (cfg.leds < cfg.w * cfg.h || cfg.leds > MAXLEDS) cfg.leds = (cfg.w * cfg.h > 100) ? cfg.w * cfg.h : 100;
   if (cfg.scrollMs < 10) cfg.scrollMs = 10;
   if (cfg.mode > 3) cfg.mode = 2;
   if (cfg.pageSec < 2 || cfg.pageSec > 60) cfg.pageSec = 5;
@@ -176,7 +184,8 @@ void saveConfig() {
   d["r"] = cfg.r; d["g"] = cfg.g; d["b"] = cfg.b; d["spd"] = cfg.scrollMs;
   d["h24"] = cfg.h24; d["rbow"] = cfg.rainbow;
   d["tz"] = cfg.tz; d["city"] = cfg.city; d["host"] = cfg.hostname; d["ota"] = cfg.otaPass;
-  d["cv"] = 2; d["psec"] = cfg.pageSec;
+  d["fend"] = cfg.fromEnd; d["leds"] = cfg.leds;
+  d["cv"] = 3; d["psec"] = cfg.pageSec;
   d["mode"] = cfg.mode; d["info"] = cfg.info; d["every"] = cfg.every; d["multi"] = cfg.multi;
   d["port"] = cfg.port; d["plat"] = cfg.portLat; d["plon"] = cfg.portLon;
   File f = LittleFS.open("/config.json", "w");
@@ -207,8 +216,10 @@ int xyToIndex(int x, int y) {
   if (cfg.flipX) x = cfg.w - 1 - x;
   if (cfg.flipY) y = cfg.h - 1 - y;
   if (x < 0 || x >= cfg.w || y < 0 || y >= cfg.h) return -1;
-  if (cfg.serpentine && (y & 1)) return y * cfg.w + (cfg.w - 1 - x);
-  return y * cfg.w + x;
+  int i = (cfg.serpentine && (y & 1)) ? y * cfg.w + (cfg.w - 1 - x) : y * cfg.w + x;
+  // A1 = dernière LED du ruban : A1..A14 = 99..86, B14..B1 = 85..72, …, G1..G14 = 15..2.
+  // Les LED en trop (0 et 1, côté carte) restent toujours éteintes.
+  return cfg.fromEnd ? cfg.leds - 1 - i : i;
 }
 
 void orderRGB(uint8_t r, uint8_t g, uint8_t b, uint8_t o[3]) {
@@ -233,7 +244,7 @@ void fbSet(int x, int y, uint8_t r, uint8_t g, uint8_t b) {
 
 // Applique luminosité + limite de courant, puis envoie au ruban.
 void fbFlush() {
-  int n = cfg.w * cfg.h;
+  int n = cfg.leds;   // tout le ruban : les LED hors grille sont envoyées éteintes
   // luminosité
   uint32_t est = 0; // courant estimé en unités (somme des canaux * bri)
   for (int i = 0; i < n*3; i++) est += (uint32_t)fb[i] * cfg.brightness / 255;
@@ -493,6 +504,8 @@ void handleConfigGet() {
     "<small>Le fil DATA du ruban va sur la broche RX (fixe sur cette carte).</small><br>"
     "Ordre couleurs <select name='ord'>" + ord + "</select><br>"
     "Courant max (mA) <input name='mA' type=number min=100 max=3000 value='" + String(cfg.maxMa) + "'><br>"
+    "Nombre total de LED du ruban <input name='leds' type=number min=1 max=200 value='" + String(cfg.leds) + "'><br>"
+    "<label><input type=checkbox name='fend' " + (cfg.fromEnd ? "checked" : "") + "> La case A1 (en haut à gauche) est la dernière LED du ruban</label><br>"
     "<label><input type=checkbox name='serp' " + (cfg.serpentine ? "checked" : "") + "> Serpentin (zigzag)</label><br>"
     "<label><input type=checkbox name='flipx' " + (cfg.flipX ? "checked" : "") + "> Miroir horizontal</label> "
     "<label><input type=checkbox name='flipy' " + (cfg.flipY ? "checked" : "") + "> Miroir vertical</label>"
@@ -517,6 +530,8 @@ void handleConfigPost() {
   cfg.colorOrder = constrain(server.arg("ord").toInt(), 0, 5);
   cfg.maxMa = constrain(server.arg("mA").toInt(), 100, 3000);
   cfg.serpentine = server.hasArg("serp");
+  cfg.fromEnd = server.hasArg("fend");
+  cfg.leds = constrain((int)server.arg("leds").toInt(), (int)(cfg.w * cfg.h), (int)MAXLEDS);
   cfg.flipX = server.hasArg("flipx"); cfg.flipY = server.hasArg("flipy");
   cfg.h24 = server.hasArg("h24");
   String tz = server.arg("tz"); tz.trim(); if (tz.length()) cfg.tz = tz;
