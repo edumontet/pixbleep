@@ -64,7 +64,7 @@ void remoteLoop() {
     rTls->stop();
     if (!rTls->connect(RELAY_HOST, 443)) { rFailed("relais injoignable"); return; }
   }
-  String body = appInfoJson();
+  String body = appInfoJson(true);
   String req = String("POST /d/") + cfg.hostname + "/poll HTTP/1.1\r\nHost: " RELAY_HOST "\r\nX-Key: " + cfg.rkey +
                "\r\nContent-Type: application/json\r\nConnection: keep-alive\r\nContent-Length: " + body.length() + "\r\n\r\n";
   rTls->print(req); rTls->print(body);

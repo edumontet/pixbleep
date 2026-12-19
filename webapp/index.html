@@ -135,7 +135,7 @@ canvas{width:100%;display:block;image-rendering:auto}
     <div class="row"><button class="sec" id="tstart">Lancer le test</button><button class="sec" id="tstop">Arrêter</button></div>
     <h2 style="margin-top:16px">Toutes les LED</h2>
     <p class="mut" style="margin:0 0 6px">Allume toutes les LED du ruban en même temps (y compris les 2 hors de la grille).</p>
-    <label>Durée : <span id="amsv">3</span> s</label><input type="range" id="ams" min="1" max="10" value="3">
+    <label>Durée : <span id="amsv">3</span> s</label><input type="range" id="ams" min="1" max="60" value="3">
     <div class="row"><button class="sec" id="astart">Tout allumer</button><button class="sec" id="astop">Éteindre</button></div>
     <h2 style="margin-top:16px">Test des rangées</h2>
     <p class="mut" style="margin:0 0 6px">Allume les 7 rangées ensemble (une couleur par rangée), puis rangée par rangée de la 1<sup>re</sup> (en haut) à la 7<sup>e</sup>, sur toute la ligne (2 tours). L'aperçu en haut montre ce que vous devez voir.</p>
@@ -301,6 +301,7 @@ async function refresh(){
 async function refreshRemote(){
   const j = await (await tfetch(rUrl('info'), {cache:'no-store'}, 6000)).json();
   if (!j.info) throw new Error('jamais vu');
+  if (j.age != null && j.age < 40) gotFrame(j.info.frame);
   if (Date.now() - lastCmd < 5000 && info) return;   // l'état du relais ne montre pas encore nos derniers réglages
   if (demo) { leaveDemo(); info = null; render(j.info); checkLatest(); }
   else render(j.info);
@@ -586,7 +587,31 @@ function draw(frame){
   }
   ctx.shadowBlur = 0;
 }
+// ---- Aperçu en direct : l'image exacte des LED, lue sur le PixBleep ----
+let mirror = null;   // {f: [x][y] couleurs, t: reçu à, n: nouvelle image}
+function parseFrame(hx){
+  if (!hx || hx.length < W*H*6) return null;
+  const f = Array.from({length:W}, () => Array(H).fill(null));
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const c = hx.substr((y*W + x)*6, 6); if (c !== '000000') f[x][y] = '#' + c; }
+  return f;
+}
+function gotFrame(hx){ const f = parseFrame(hx); if (f) mirror = {f, t: performance.now(), n: true}; }
+async function mirrorLoop(){
+  if (!demo && !REMOTE && !document.hidden && info) {
+    try { gotFrame(await (await tfetch('/api/frame', {cache:'no-store'}, 2000)).text()); } catch(e) {}
+  }
+  setTimeout(mirrorLoop, 120);
+}
+if (!ON_PAGES) mirrorLoop();
 function tick(t){
+  const live = mirror && !demo && !$('msg').value.trim() && t - mirror.t < (REMOTE ? 8000 : 1500);
+  if (live) {
+    if (mirror.n || t - last > 500) { mirror.n = false; last = t; draw(mirror.f); }
+    const cap = REMOTE ? 'En direct de votre PixBleep (image toutes les 2 s environ)' : 'En direct de votre PixBleep';
+    if ($('mode').textContent !== cap) $('mode').textContent = cap;
+    lastDraft = '\u0000';   // au retour sur l'aperçu simulé, on le reconstruit
+    requestAnimationFrame(tick); return;
+  }
   const rf = rowSimFrame(t);
   if (rf) { if (t - last >= 100) { last = t; draw(rf); } requestAnimationFrame(tick); return; }
   const draft = $('msg').value.trim();
@@ -612,7 +637,10 @@ function tick(t){
 cols = buildCols(); requestAnimationFrame(tick);
 
 const tmsTxt = v => +v ? v + ' ms par LED' : 'au plus vite (~3 ms par LED)';
-$('tms').oninput = e => $('tmsv').textContent = tmsTxt(e.target.value);
+$('tms').oninput = e => { $('tmsv').textContent = tmsTxt(e.target.value); liveTest('leds', e.target.value); };
+// Les curseurs agissent en direct sur le test en cours (sans l'arrêter)
+let liveDeb;
+function liveTest(type, ms){ clearTimeout(liveDeb); liveDeb = setTimeout(() => post('/api/test', {type, ms, live:1}).catch(()=>{}), 150); }
 $('tstart').onclick = async () => { await post('/api/test', {n:100, ms:$('tms').value}); toast('Test lancé : regardez la guirlande'); };
 $('tstop').onclick  = async () => { await post('/api/test', {stop:1}); toast('Test arrêté'); };
 const ROWC = ['#ff0000','#ff6e00','#ffdc00','#00ff00','#00dcff','#003cff','#dc00ff'];
@@ -621,7 +649,7 @@ function rowFrame(only){ return Array.from({length:W}, () => Array.from({length:
 function rowSim(ms){                       // même séquence que le PixBleep, sur l'aperçu
   rowT = {t0: performance.now(), ms};
 }
-let allT = null;
+let allT = null, allT0 = 0;
 function rowSimFrame(t){
   if (allT) { if (t < allT) { $('mode').textContent = 'Test : toutes les LED'; return Array.from({length:W}, () => Array(H).fill('#e5e7eb')); }
               allT = null; $('mode').textContent = "Ce qu'affiche votre PixBleep"; }
@@ -634,17 +662,19 @@ function rowSimFrame(t){
   $('mode').textContent = `Test : rangée ${y + 1} sur 7`;
   return rowFrame(y);
 }
-$('ams').oninput = e => $('amsv').textContent = e.target.value;
-$('astart').onclick = async () => { const ms = $('ams').value * 1000; rowT = null; allT = performance.now() + ms;
+$('ams').oninput = e => { $('amsv').textContent = e.target.value; const ms = e.target.value * 1000;
+  if (allT) allT = allT0 + ms; liveTest('all', ms); };
+$('astart').onclick = async () => { const ms = $('ams').value * 1000; rowT = null; allT0 = performance.now(); allT = allT0 + ms;
   await post('/api/test', {type:'all', ms}); toast(demo ? 'Test simulé sur l\'aperçu' : 'Toutes les LED allumées'); };
 $('astop').onclick = async () => { allT = null; $('mode').textContent = "Ce qu'affiche votre PixBleep"; await post('/api/test', {stop:1}); };
-$('rms').oninput = e => $('rmsv').textContent = (e.target.value / 10).toLocaleString('fr-FR');
+$('rms').oninput = e => { $('rmsv').textContent = (e.target.value / 10).toLocaleString('fr-FR'); const ms = e.target.value * 100;
+  if (rowT) rowT.ms = ms; liveTest('rows', ms); };
 $('rstart').onclick = async () => { const ms = $('rms').value * 100; allT = null; rowSim(ms);
   await post('/api/test', {type:'rows', ms}); toast(demo ? 'Test simulé sur l\'aperçu' : 'Test des rangées lancé : regardez la guirlande'); };
 $('rstop').onclick = async () => { rowT = null; $('mode').textContent = "Ce qu'affiche votre PixBleep"; await post('/api/test', {stop:1}); toast('Test arrêté'); };
 refresh().then(checkLatest);
 // toutes les 10 s, ou toutes les 4 s tant qu'on cherche le PixBleep
-(function loop(){ setTimeout(() => refresh().finally(loop), REMOTE ? 3000 : demo && !PURE_DEMO ? 4000 : 10000); })();
+(function loop(){ setTimeout(() => refresh().finally(loop), REMOTE ? 1500 : demo && !PURE_DEMO ? 4000 : 10000); })();
 // Retour sur l'appli (écran d'accueil iPhone, onglet) : on revérifie tout de suite
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { refresh(); checkLatest(); } });
 </script>

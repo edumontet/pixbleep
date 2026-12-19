@@ -43,7 +43,8 @@ void handleAppIcon() {
   server.send_P(200, "image/png", (PGM_P)ICON_PNG, ICON_PNG_LEN);
 }
 
-String appInfoJson() {
+String frameHex();
+String appInfoJson(bool withFrame = false) {
   JsonDocument d;
   d["name"]    = cfg.hostname;
   d["host"]    = cfg.hostname + ".local";
@@ -95,6 +96,7 @@ String appInfoJson() {
   JsonObject rm = d["remote"].to<JsonObject>();
   rm["on"] = cfg.remote; rm["id"] = cfg.hostname; rm["key"] = cfg.rkey; rm["relay"] = RELAY_URL; rm["app"] = APP_URL;
   rm["ok"] = remoteOk(); rm["err"] = remoteErr;
+  if (withFrame) d["frame"] = frameHex();   // aperçu en direct pour l'appli par Internet
   String out; serializeJson(d, out);
   return out;
 }
@@ -174,6 +176,13 @@ uint32_t rowLast = 0;
 uint16_t rowMs = 1000;
 static const uint8_t ROW_COL[7][3] = {{255,0,0},{255,110,0},{255,220,0},{0,255,0},{0,220,255},{0,60,255},{220,0,255}};
 
+// Test « toutes les LED » : tout le ruban (100 LED, y compris celles hors grille) pendant N s.
+uint32_t allStart = 0, allMs = 0;
+
+// Tous les tests passent par le tampon fb + fbFlush : la luminosité réglée (et la
+// limite de courant) s'appliquent, en direct, et l'aperçu de l'appli les montre.
+uint32_t testFlushAt = 0;
+
 void rowPaint(int only) {          // only = -1 : toutes les rangées
   fbClear();
   for (int y = 0; y < cfg.h; y++) {
@@ -181,68 +190,101 @@ void rowPaint(int only) {          // only = -1 : toutes les rangées
     const uint8_t *c = ROW_COL[y % 7];
     for (int x = 0; x < cfg.w; x++) fbSet(x, y, c[0], c[1], c[2]);
   }
-  fbFlush();
 }
 
-// Test « toutes les LED » : tout le ruban (100 LED, y compris celles hors grille) pendant N s.
-uint32_t allUntil = 0;
-
-void testOff() { allUntil = 0; testIdx = -1; rowStep = -1; strip.ClearTo(RgbColor(0)); strip.Show(); }
+void testOff() { allMs = 0; testIdx = -1; rowStep = -1; fbClear(); fbFlush(); }
 
 bool testLoop() {
-  if (allUntil) {
-    if ((int32_t)(millis() - allUntil) >= 0) { testOff(); return false; }
+  uint32_t now = millis();
+  if (allMs) {
+    if (now - allStart >= allMs) { testOff(); return false; }
+    if (now - testFlushAt >= 100) {   // re-envoi régulier : la luminosité suit le curseur
+      testFlushAt = now;
+      for (int i = 0; i < cfg.leds; i++) { fb[i*3] = fb[i*3+1] = fb[i*3+2] = 255; }
+      fbFlush();
+    }
     return true;
   }
   if (rowStep >= 0) {
-    uint32_t wait = rowStep == 0 ? rowMs * 2 : rowMs;   // la vue « toutes » reste plus longtemps
-    if (rowLast && millis() - rowLast < wait) return true;
-    if (rowLast) {
+    uint32_t wait = rowStep == 0 ? (uint32_t)rowMs * 2 : rowMs;   // la vue « toutes » reste plus longtemps
+    if (rowLast && now - rowLast >= wait) {
+      rowLast = now;
       if (++rowStep > cfg.h) { rowStep = 0; if (++rowLoops >= 2) { testOff(); return false; } }
+      testFlushAt = 0;
     }
-    rowLast = millis();
-    rowPaint(rowStep == 0 ? -1 : rowStep - 1);
+    if (!rowLast) rowLast = now;
+    if (now - testFlushAt >= 100) { testFlushAt = now; rowPaint(rowStep == 0 ? -1 : rowStep - 1); fbFlush(); }
     return true;
   }
   if (testIdx < 0) return false;
-  if (millis() - testLast < testMs) return true;
-  testLast = millis();
-  strip.ClearTo(RgbColor(0));
-  strip.SetPixelColor(testIdx, RgbColor(90, 90, 90));
-  strip.Show();
-  if (++testIdx >= testCount) {
-    testIdx = 0;
-    if (++testLoops >= 3) testOff();
+  bool step = now - testLast >= testMs;
+  if (!step && now - testFlushAt < 100) return true;
+  testFlushAt = now;
+  fbClear();
+  fb[testIdx*3] = fb[testIdx*3+1] = fb[testIdx*3+2] = 255;   // index du ruban, sans passer par la grille
+  fbFlush();
+  if (step) {
+    testLast = now;
+    if (++testIdx >= testCount) {
+      testIdx = 0;
+      if (++testLoops >= 3) testOff();
+    }
   }
   return true;
 }
 
+// live=1 : on change seulement la vitesse/durée du test en cours, sans le relancer.
 void handleAppTest() {
+  bool live = argHas("live");
+  String type = argGet("type");
+  bool running = type == "all" ? allMs > 0 : type == "rows" ? rowStep >= 0 : testIdx >= 0;
+  if (live && !running) { sendJsonOk(); return; }   // test déjà fini : on ne le relance pas
   if (argHas("stop")) testOff();
-  else if (argGet("type") == "all") {
-    testIdx = -1; rowStep = -1;
-    uint32_t ms = constrain(argHas("ms") ? argGet("ms").toInt() : 3000, 1000, 10000);
-    // blanc doux : ~1,4 A pour 100 LED, sous la limite de l'alimentation
-    strip.ClearTo(RgbColor(0));
-    for (int i = 0; i < cfg.leds; i++) strip.SetPixelColor(i, RgbColor(60, 60, 60));
-    strip.Show();
-    allUntil = millis() + ms; if (!allUntil) allUntil = 1;
+  else if (type == "all") {
+    allMs = constrain(argHas("ms") ? argGet("ms").toInt() : 3000, 1000, 60000);
+    if (!live) allStart = millis();
+    testIdx = -1; rowStep = -1; testFlushAt = 0;
   }
-  else if (argGet("type") == "rows") {
-    testIdx = -1; allUntil = 0;
-    rowMs = constrain(argHas("ms") ? argGet("ms").toInt() : 1000, 200, 5000);
-    rowStep = 0; rowLoops = 0; rowLast = 0;
+  else if (type == "rows") {
+    rowMs = constrain(argHas("ms") ? argGet("ms").toInt() : 1000, 100, 10000);
+    if (!live) { rowStep = 0; rowLoops = 0; rowLast = 0; }
+    testIdx = -1; allMs = 0; testFlushAt = 0;
   } else {
-    rowStep = -1; allUntil = 0;
-    testCount = constrain(argHas("n") ? argGet("n").toInt() : 100, 1, MAXLEDS);
     testMs = constrain(argHas("ms") ? argGet("ms").toInt() : 120, 0, 2000);
-    testIdx = 0; testLoops = 0; testLast = 0;
+    if (!live) {
+      testCount = constrain(argHas("n") ? argGet("n").toInt() : 100, 1, MAXLEDS);
+      testIdx = 0; testLoops = 0; testLast = 0;
+    }
+    rowStep = -1; allMs = 0;
   }
   sendJsonOk();
 }
 
+// Image actuelle de la grille (ce qu'affichent les LED, avant luminosité) :
+// w×h pixels « rrggbb » ligne par ligne, pour l'aperçu en direct de l'appli.
+String frameHex() {
+  String o; o.reserve(cfg.w * cfg.h * 6 + 1);
+  static const char *H = "0123456789abcdef";
+  for (int y = 0; y < cfg.h; y++) for (int x = 0; x < cfg.w; x++) {
+    int i = xyToIndex(x, y);
+    uint8_t c[3] = {0, 0, 0};
+    if (i >= 0 && i < MAXLEDS) {
+      uint8_t v[3] = {fb[i*3], fb[i*3+1], fb[i*3+2]}, rgb[3], o2[3];
+      // l'ordre des couleurs est une permutation : on cherche celle qui redonne v
+      for (int k = 0; k < 3; k++) rgb[k] = 0;
+      orderRGB(1, 2, 3, o2);            // o2[j] = n° (1..3) du canal logique placé en j
+      for (int j = 0; j < 3; j++) rgb[o2[j] - 1] = v[j];
+      memcpy(c, rgb, 3);
+    }
+    for (int k = 0; k < 3; k++) { o += H[c[k] >> 4]; o += H[c[k] & 15]; }
+  }
+  return o;
+}
+void handleAppFrame() { server.sendHeader("Cache-Control", "no-store"); server.send(200, "text/plain", frameHex()); }
+
 void registerAppRoutes() {
   server.on("/api/test",          HTTP_POST, handleAppTest);
+  server.on("/api/frame",         HTTP_GET,  handleAppFrame);
   server.on("/",                  HTTP_GET,  handleAppIndex);
   server.on("/apple-touch-icon.png", HTTP_GET, handleAppIcon);
   server.on("/icon.png",           HTTP_GET, handleAppIcon);
