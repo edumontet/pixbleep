@@ -348,7 +348,12 @@ $('netcopy').onclick = async () => { try { await navigator.clipboard.writeText($
 const INFOS = [[1,'Date','C_PINK'],[2,'Météo actuelle','C_WHITE'],[4,'Température d\'hier','C_GREY'],[8,'Demain (temps + temp.)','C_AMBER'],[64,'Météo dans 20 min','C_CYAN'],[16,'Lune (%)','C_MOON'],[32,'Marée (PM, BM, coef.)','C_SEA']];
 $('infos').innerHTML = INFOS.map(([b,t,c]) => `<label><input type="checkbox" data-b="${b}"><i style="background:${PAL[c]}"></i>${t}</label>`).join('');
 $('infos').onchange = () => { let m = 0; $('infos').querySelectorAll('input').forEach(x => { if (x.checked) m |= +x.dataset.b; }); setting('info', m); };
-$('modes').onclick = e => { const m = e.target.dataset.m; if (m !== undefined) setting('mode', m); };
+// Un mode trop récent pour la carte : on le dit au lieu de revenir en arrière sans rien dire
+const MODE_MIN_BUILD = {4: 34};
+$('modes').onclick = e => { const m = e.target.dataset.m; if (m === undefined) return;
+  if (info && !demo && info.build > 0 && info.build < (MODE_MIN_BUILD[m] || 0)) {
+    toast(`Mettez d'abord le PixBleep à jour (vous avez la ${info.version}) : touchez « Installer » en haut.`); checkLatest(); return; }
+  setting('mode', m); };
 $('every').onchange = e => setting('every', e.target.value);
 $('psec').oninput = e => { $('psecv').textContent = e.target.value; setting('psec', e.target.value); };
 $('multi').onchange = e => setting('multi', e.target.checked ? 1 : 0);
