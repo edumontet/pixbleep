@@ -144,7 +144,7 @@ canvas{width:100%;display:block;image-rendering:auto}
       <label>Luminosité : <span id="briv">40</span></label><input type="range" id="bri" min="2" max="180">
     </div>
     <div id="briauto">
-      <p class="mut" style="margin:10px 0 0;font-size:.9em">La photorésistance (sur la broche A0) mesure la lumière de la pièce : plus il fait sombre, moins les LED éclairent.</p>
+      <p class="mut" style="margin:10px 0 0;font-size:.9em">La photorésistance (entre 3V3 et A0) mesure la lumière de la pièce : plus il fait sombre, moins les LED éclairent.</p>
       <div class="lv"><span>Lumière de la pièce</span><span><b id="lpct">–</b> <small id="lraw"></small></span></div>
       <div class="meter"><i id="lbar" style="background:#fde68a"></i></div>
       <div class="lv"><span>Luminosité des LED</span><span><b id="lnow">–</b> <small>/ 220</small></span></div>
@@ -402,7 +402,7 @@ function liveLight(avg, pct, now){
   while (lhist.length && t - lhist[0][0] > 120000) lhist.shift();
   const w = $('lwarn'), none = lhist.length > 10 && lhist.every(h => h[1] === 0) && avg < 8;
   w.style.display = none ? '' : 'none';
-  if (none) w.textContent = "La mesure reste à zéro : la photorésistance est-elle bien branchée sur A0 et 3V3 ? (ou la pièce est vraiment dans le noir)";
+  if (none) w.textContent = "La mesure reste à zéro : la photorésistance est-elle bien branchée entre 3V3 et A0 ? (ou la pièce est vraiment dans le noir)";
   drawLight();
 }
 function drawLight(){
@@ -666,7 +666,7 @@ function buildCols(){
   for (const m of sim.messages) { text(a, m); blank(a, 4); }
   blank(a, W); return a;
 }
-const sim = { L:{auto:false, min:4, max:120, dark:40, lt:800, spd:5, avg:400}, kh:'#38bdf8', km:'#fbbf24', ks:'#f472b6', bsec:15, bri:40, spd:45, color:'#00a0ff', rbow:false, h24:true, temp:8, wcode:2, city:'Rennes',
+const sim = { L:{auto:false, min:4, max:120, dark:100, lt:950, spd:5, avg:400}, kh:'#38bdf8', km:'#fbbf24', ks:'#f472b6', bsec:15, bri:40, spd:45, color:'#00a0ff', rbow:false, h24:true, temp:8, wcode:2, city:'Rennes',
   messages:['Bonjour !'], mode:2, psec:5, tcode:61, w20:3, info:63, every:1, multi:true, port:'Saint-Malo', ty:[9,4], tt:[11,6], pm:'14:32', bm:'20:51', coef:78 };
 let simInfo = true, lastMin = -1;
 function startSimInfo(){ if (sim.mode === 3) { nextPage(sim.messages.length ? 8 : 0); return; } simInfo = true; cols = buildCols(); pos = 0; }

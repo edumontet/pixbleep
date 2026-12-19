@@ -18,7 +18,8 @@
  *   Le pilotage se fait en DMA sur RX : affichage stable même avec le Wi-Fi.
  *
  * LUMINOSITÉ AUTOMATIQUE (facultatif) : photorésistance (LDR) sur A0
- *   3V3 -> LDR -> A0 -> résistance 47 kΩ -> GND   (plus il fait clair, plus A0 monte)
+ *   3V3 -> LDR -> A0 (2 fils suffisent : le D1 mini a déjà 220 k + 100 k entre A0 et GND)
+ *   Facultatif : résistance 22–100 kΩ entre A0 et GND pour plus de précision dans le noir.
  *   N'utiliser que le 3V3 (jamais le 5 V) : le D1 mini mesure 0 à 3,2 V sur A0.
  */
 #include <Arduino.h>
@@ -152,7 +153,7 @@ void setDefaults() {
   // B14→B1 (16 à 29)… en serpentin, jusqu'à G14 (LED 99).
   cfg.fromEnd = false; cfg.leds = 100; cfg.first = 2; cfg.flipX = false;
   cfg.colorOrder = 0; cfg.brightness = 40; cfg.maxMa = 1500;
-  cfg.autoBri = false; cfg.briMin = 4; cfg.briMax = 120; cfg.ldrDark = 40; cfg.ldrLight = 800; cfg.ldrSpeed = 5;
+  cfg.autoBri = false; cfg.briMin = 4; cfg.briMax = 120; cfg.ldrDark = 100; cfg.ldrLight = 950; cfg.ldrSpeed = 5;
   cfg.r = 0; cfg.g = 160; cfg.b = 255; cfg.scrollMs = 45;
   cfg.h24 = true; cfg.rainbow = false;
   cfg.tz = "CET-1CEST,M3.5.0,M10.5.0/3"; cfg.city = "Rennes";
@@ -184,6 +185,7 @@ void loadConfig() {
     cfg.briMin = d["bmin"] | cfg.briMin; cfg.briMax = d["bmax"] | cfg.briMax;
     cfg.ldrDark = d["ldk"] | cfg.ldrDark; cfg.ldrLight = d["llt"] | cfg.ldrLight;
     cfg.ldrSpeed = d["lspd"] | cfg.ldrSpeed;
+    if ((d["cv"] | 0) < 6 && cfg.ldrDark == 40 && cfg.ldrLight == 800) { cfg.ldrDark = 100; cfg.ldrLight = 950; }   // LDR seule sur A0
     cfg.r = d["r"] | cfg.r; cfg.g = d["g"] | cfg.g; cfg.b = d["b"] | cfg.b;
     cfg.scrollMs = d["spd"] | cfg.scrollMs;
     cfg.h24 = d["h24"] | cfg.h24; cfg.rainbow = d["rbow"] | cfg.rainbow;
@@ -215,8 +217,8 @@ void loadConfig() {
   if (cfg.pageSec < 2 || cfg.pageSec > 60) cfg.pageSec = 5;
   if (cfg.every < 1 || cfg.every > 60) cfg.every = 1;
   cfg.briMin = constrain(cfg.briMin, 1, 220); cfg.briMax = constrain(cfg.briMax, 1, 220);
-  if (cfg.ldrDark > 1023) cfg.ldrDark = 40;
-  if (cfg.ldrLight > 1023) cfg.ldrLight = 800;
+  if (cfg.ldrDark > 1023) cfg.ldrDark = 100;
+  if (cfg.ldrLight > 1023) cfg.ldrLight = 950;
   if (cfg.ldrSpeed < 1 || cfg.ldrSpeed > 10) cfg.ldrSpeed = 5;
 }
 
@@ -232,7 +234,7 @@ void saveConfig() {
   d["tz"] = cfg.tz; d["city"] = cfg.city; d["host"] = cfg.hostname; d["ota"] = cfg.otaPass;
   d["rkey"] = cfg.rkey; d["remote"] = cfg.remote;
   d["fend"] = cfg.fromEnd; d["leds"] = cfg.leds; d["first"] = cfg.first;
-  d["cv"] = 5; d["psec"] = cfg.pageSec;
+  d["cv"] = 6; d["psec"] = cfg.pageSec;
   d["kh"] = rgbToHex(cfg.bigH); d["km"] = rgbToHex(cfg.bigM); d["ks"] = rgbToHex(cfg.bigS); d["bsec"] = cfg.bigSec;
   d["mode"] = cfg.mode; d["info"] = cfg.info; d["every"] = cfg.every; d["multi"] = cfg.multi;
   d["port"] = cfg.port; d["plat"] = cfg.portLat; d["plon"] = cfg.portLon;
