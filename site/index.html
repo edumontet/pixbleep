@@ -60,5 +60,6 @@ if(q.get('ip')||q.get('host')){
 document.getElementById('add').onclick=e=>{e.preventDefault();const v=document.getElementById('ip').value.trim();if(!v)return;
   const isHost=/[a-z]/i.test(v); addDev(v.replace('.local',''), isHost?'':v, isHost?v:''); location.href=url(v);};
 show();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});   // fonctionne hors connexion
 fetch('firmware/manifest.json').then(r=>r.json()).then(m=>document.getElementById('fw').textContent='Dernier firmware : '+m.version).catch(()=>{});
 </script></body></html>

@@ -145,9 +145,39 @@ void handleAppUpdateRun() {
 // ---------------------------------------------------------------------------
 int      testIdx = -1, testLoops = 0, testCount = 100;
 uint32_t testLast = 0;
-uint16_t testMs = 120;
+uint16_t testMs = 120;   // 0 = au plus vite (≈3 ms : durée d'envoi de 100 LED)
+
+// Test des rangées : d'abord les 7 rangées allumées ensemble (une couleur par
+// rangée), puis rangée par rangée, de la 1re (en haut) à la dernière, sur toute
+// la ligne. Passe par xyToIndex : vérifie aussi le serpentin et les inversions.
+int      rowStep = -1, rowLoops = 0;
+uint32_t rowLast = 0;
+uint16_t rowMs = 1000;
+static const uint8_t ROW_COL[7][3] = {{255,0,0},{255,110,0},{255,220,0},{0,255,0},{0,220,255},{0,60,255},{220,0,255}};
+
+void rowPaint(int only) {          // only = -1 : toutes les rangées
+  fbClear();
+  for (int y = 0; y < cfg.h; y++) {
+    if (only >= 0 && y != only) continue;
+    const uint8_t *c = ROW_COL[y % 7];
+    for (int x = 0; x < cfg.w; x++) fbSet(x, y, c[0], c[1], c[2]);
+  }
+  fbFlush();
+}
+
+void testOff() { testIdx = -1; rowStep = -1; strip.ClearTo(RgbColor(0)); strip.Show(); }
 
 bool testLoop() {
+  if (rowStep >= 0) {
+    uint32_t wait = rowStep == 0 ? rowMs * 2 : rowMs;   // la vue « toutes » reste plus longtemps
+    if (rowLast && millis() - rowLast < wait) return true;
+    if (rowLast) {
+      if (++rowStep > cfg.h) { rowStep = 0; if (++rowLoops >= 2) { testOff(); return false; } }
+    }
+    rowLast = millis();
+    rowPaint(rowStep == 0 ? -1 : rowStep - 1);
+    return true;
+  }
   if (testIdx < 0) return false;
   if (millis() - testLast < testMs) return true;
   testLast = millis();
@@ -156,16 +186,21 @@ bool testLoop() {
   strip.Show();
   if (++testIdx >= testCount) {
     testIdx = 0;
-    if (++testLoops >= 3) { testIdx = -1; strip.ClearTo(RgbColor(0)); strip.Show(); }
+    if (++testLoops >= 3) testOff();
   }
   return true;
 }
 
 void handleAppTest() {
-  if (server.hasArg("stop")) { testIdx = -1; strip.ClearTo(RgbColor(0)); strip.Show(); }
-  else {
+  if (server.hasArg("stop")) testOff();
+  else if (server.arg("type") == "rows") {
+    testIdx = -1;
+    rowMs = constrain(server.hasArg("ms") ? server.arg("ms").toInt() : 1000, 200, 5000);
+    rowStep = 0; rowLoops = 0; rowLast = 0;
+  } else {
+    rowStep = -1;
     testCount = constrain(server.hasArg("n") ? server.arg("n").toInt() : 100, 1, MAXLEDS);
-    testMs = constrain(server.hasArg("ms") ? server.arg("ms").toInt() : 120, 20, 2000);
+    testMs = constrain(server.hasArg("ms") ? server.arg("ms").toInt() : 120, 0, 2000);
     testIdx = 0; testLoops = 0; testLast = 0;
   }
   sendJsonOk();

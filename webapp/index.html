@@ -131,8 +131,12 @@ canvas{width:100%;display:block;image-rendering:auto}
   <section class="card">
     <h2>Test des LED</h2>
     <p class="mut" style="margin:0 0 6px">Allume les LED une par une, dans l'ordre du ruban (3 tours), pour vérifier le câblage.</p>
-    <label>Vitesse : <span id="tmsv">120</span> ms par LED</label><input type="range" id="tms" min="30" max="500" value="120">
+    <label>Vitesse : <span id="tmsv">120 ms par LED</span></label><input type="range" id="tms" min="0" max="300" value="120">
     <div class="row"><button class="sec" id="tstart">Lancer le test</button><button class="sec" id="tstop">Arrêter</button></div>
+    <h2 style="margin-top:16px">Test des rangées</h2>
+    <p class="mut" style="margin:0 0 6px">Allume les 7 rangées ensemble (une couleur par rangée), puis rangée par rangée de la 1<sup>re</sup> (en haut) à la 7<sup>e</sup>, sur toute la ligne (2 tours). L'aperçu en haut montre ce que vous devez voir.</p>
+    <label>Durée par rangée : <span id="rmsv">1</span> s</label><input type="range" id="rms" min="3" max="30" value="10">
+    <div class="row"><button class="sec" id="rstart">Tester les rangées</button><button class="sec" id="rstop">Arrêter</button></div>
   </section>
 
   <section class="card">
@@ -158,11 +162,18 @@ const PAL = {C_USER:null, C_CYAN:'#38bdf8', C_AMBER:'#fbbf24', C_PINK:'#f472b6',
 let info = null, busy = false, demo = false;
 const FONT_HEX = '000000000000005f00000007000700147f147f14242a7f2a12231308646236495522500005030000001c2241000041221c0014083e081408083e080800503000000808080808006060000020100804023e5149453e00427f400042615149462141454b311814127f1027454545393c4a49493001710905033649494936064949291e003636000000563600000814224100141414141400412214080201510906324979413e7e1111117e7f494949363e414141227f4141221c7f494949417f090909013e4149497a7f0808087f00417f41002040413f017f081422417f404040407f020c027f7f0408107f3e4141413e7f090909063e4151215e7f09192946464949493101017f01013f4040403f1f2040201f7f2018207f631408146307087008076151494543';
 
+// fetch qui abandonne au bout de quelques secondes (sinon l'iPhone attend sans fin un PixBleep absent)
+function tfetch(url, opts = {}, ms = 5000){
+  const c = new AbortController(), t = setTimeout(() => c.abort(), ms);
+  return fetch(url, {...opts, signal: c.signal}).finally(() => clearTimeout(t));
+}
 function toast(t){ const e=$('toast'); e.textContent=t; e.classList.add('show'); clearTimeout(e._t); e._t=setTimeout(()=>e.classList.remove('show'),2200); }
 
 async function post(url, data){
   if (demo) return demoPost(url, data || {});
-  const r = await fetch(url, {method:'POST', body:new URLSearchParams(data||{})});
+  let r;
+  try { r = await tfetch(url, {method:'POST', body:new URLSearchParams(data||{})}, 8000); }
+  catch(e) { offline(); toast('PixBleep injoignable pour l\'instant'); throw e; }
   if (r.status === 401) { toast('Mot de passe requis'); throw new Error('auth'); }
   return r.headers.get('content-type')?.includes('json') ? r.json() : null;
 }
@@ -176,7 +187,7 @@ function render(d){
     mode:d.mode ?? sim.mode, psec:d.psec ?? sim.psec, tcode:d.tcode ?? -1, w20:d.w20 ?? -1, info:d.info ?? sim.info, every:d.every ?? sim.every, multi:d.multi ?? sim.multi, port:d.port || sim.port,
     ty:d.ty || null, tt:d.tt || null, pm:d.pm || null, bm:d.bm || null, coef:d.coef || 0});
   if (!$('msg').value.trim()) lastDraft = null;
-  $('dot').classList.toggle('on', !demo); $('conn').textContent = demo ? 'démo' : 'connecté';
+  $('dot').classList.toggle('on', !demo); $('conn').textContent = demo ? (PURE_DEMO ? 'démo' : 'recherche…') : 'connecté';
   $('clock').textContent = d.clock;
   $('wx').textContent = d.temp == null ? 'météo indisponible' : `${WX(d.wcode)} ${Math.round(d.temp)} °C à ${d.city}`;
   $('list').innerHTML = d.messages.length
@@ -201,8 +212,13 @@ function demoInfo(){
     h24:sim.h24, color:sim.color, messages:sim.messages.slice(), mode:sim.mode, info:sim.info, every:sim.every, multi:sim.multi,
     port:sim.port, psec:sim.psec, tcode:61, w20:3, ty:[9,4], tt:[11,6], pm:'14:32', bm:'20:51', coef:78, update:{checked:true, available:false, latest:'', error:''} };
 }
+// Sur le site GitHub (/demo/) il n'y a jamais de PixBleep : démo pure.
+const PURE_DEMO = /github\.io$/.test(location.hostname) || location.protocol === 'file:';
+if (/github\.io$/.test(location.hostname) && 'serviceWorker' in navigator) navigator.serviceWorker.register('../sw.js').catch(()=>{});   // démo hors connexion
 function enterDemo(){
-  demo = true; $('demo').style.display = 'block'; $('conn').textContent = 'démo';
+  demo = true; $('demo').style.display = 'block'; $('conn').textContent = PURE_DEMO ? 'démo' : 'recherche…';
+  $('demo').textContent = PURE_DEMO ? "Mode démo : aucun PixBleep connecté. Tout ce que vous réglez ici est simulé sur l'écran ci-dessous."
+    : "PixBleep introuvable pour l'instant. L'application fonctionne en aperçu et se reconnecte toute seule dès qu'il répond.";
   render(demoInfo()); $('dot').classList.remove('on');
 }
 function demoPost(url, d){
@@ -221,17 +237,20 @@ function demoPost(url, d){
   return Promise.resolve(url.startsWith('/api/update') ? demoInfo() : {ok:true});
 }
 
+function offline(){ if (demo) return; $('dot').classList.remove('on'); $('conn').textContent = 'hors ligne'; }
+function leaveDemo(){ demo = false; $('demo').style.display = 'none'; }
 async function refresh(){
-  if (demo) { render(demoInfo()); $('dot').classList.remove('on'); $('conn').textContent = 'démo'; return; }
+  if (demo && PURE_DEMO) { render(demoInfo()); $('dot').classList.remove('on'); $('conn').textContent = 'démo'; return; }
   try {
-    const d = await (await fetch('/api/info', {cache:'no-store'})).json();
+    const d = await (await tfetch('/api/info', {cache:'no-store'}, 5000)).json();
+    if (demo) { leaveDemo(); info = null; render(d); toast('PixBleep retrouvé'); checkLatest(); return; }
     // La carte a changé de version : on recharge l'appli (elle est servie par la carte)
     if (info && !demo && d.build !== info.build && !installing) { location.reload(); return; }
     render(d);
   }
   catch(e){
-    if (!info) { enterDemo(); return; }
-    $('dot').classList.remove('on'); $('conn').textContent = 'hors ligne';
+    if (!info || demo) { if (!demo) enterDemo(); else { render(demoInfo()); $('dot').classList.remove('on'); $('conn').textContent = 'recherche…'; } return; }
+    offline();
   }
 }
 
@@ -293,7 +312,7 @@ let latest = null, latestErr = '', installing = false;
 async function checkLatest(){
   if (!info || demo || !info.manifest) return;
   try {
-    const r = await fetch(info.manifest + '?t=' + Date.now(), {cache:'no-store'});
+    const r = await tfetch(info.manifest + '?t=' + Date.now(), {cache:'no-store'}, 8000);
     latest = await r.json(); latestErr = '';
   } catch(e) { latestErr = 'GitHub injoignable depuis ce téléphone'; }
   showUpdate();
@@ -507,6 +526,8 @@ function draw(frame){
   ctx.shadowBlur = 0;
 }
 function tick(t){
+  const rf = rowSimFrame(t);
+  if (rf) { if (t - last >= 100) { last = t; draw(rf); } requestAnimationFrame(tick); return; }
   const draft = $('msg').value.trim();
   if (draft !== lastDraft) { lastDraft = draft; cols = buildCols(); pos = 0;
     $('mode').textContent = draft ? 'Aperçu de votre message' : "Ce qu'affiche votre PixBleep"; }
@@ -529,10 +550,33 @@ function tick(t){
 }
 cols = buildCols(); requestAnimationFrame(tick);
 
-$('tms').oninput = e => $('tmsv').textContent = e.target.value;
+const tmsTxt = v => +v ? v + ' ms par LED' : 'au plus vite (~3 ms par LED)';
+$('tms').oninput = e => $('tmsv').textContent = tmsTxt(e.target.value);
 $('tstart').onclick = async () => { await post('/api/test', {n:100, ms:$('tms').value}); toast('Test lancé : regardez la guirlande'); };
 $('tstop').onclick  = async () => { await post('/api/test', {stop:1}); toast('Test arrêté'); };
-refresh().then(checkLatest); setInterval(refresh, 10000);
+const ROWC = ['#ff0000','#ff6e00','#ffdc00','#00ff00','#00dcff','#003cff','#dc00ff'];
+let rowT = null;
+function rowFrame(only){ return Array.from({length:W}, () => Array.from({length:H}, (_, y) => only < 0 || y === only ? ROWC[y] : null)); }
+function rowSim(ms){                       // même séquence que le PixBleep, sur l'aperçu
+  rowT = {t0: performance.now(), ms};
+}
+function rowSimFrame(t){
+  if (!rowT) return null;
+  const ms = rowT.ms, cycle = ms * (H + 2), e = t - rowT.t0;
+  if (e >= cycle * 2) { rowT = null; $('mode').textContent = "Ce qu'affiche votre PixBleep"; return null; }
+  const k = e % cycle;
+  if (k < 2 * ms) { $('mode').textContent = 'Test : les 7 rangées'; return rowFrame(-1); }
+  const y = Math.floor((k - 2 * ms) / ms);
+  $('mode').textContent = `Test : rangée ${y + 1} sur 7`;
+  return rowFrame(y);
+}
+$('rms').oninput = e => $('rmsv').textContent = (e.target.value / 10).toLocaleString('fr-FR');
+$('rstart').onclick = async () => { const ms = $('rms').value * 100; rowSim(ms);
+  await post('/api/test', {type:'rows', ms}); toast(demo ? 'Test simulé sur l\'aperçu' : 'Test des rangées lancé : regardez la guirlande'); };
+$('rstop').onclick = async () => { rowT = null; $('mode').textContent = "Ce qu'affiche votre PixBleep"; await post('/api/test', {stop:1}); toast('Test arrêté'); };
+refresh().then(checkLatest);
+// toutes les 10 s, ou toutes les 4 s tant qu'on cherche le PixBleep
+(function loop(){ setTimeout(() => refresh().finally(loop), demo && !PURE_DEMO ? 4000 : 10000); })();
 // Retour sur l'appli (écran d'accueil iPhone, onglet) : on revérifie tout de suite
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { refresh(); checkLatest(); } });
 </script>
