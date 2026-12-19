@@ -311,6 +311,7 @@ async function refreshRemote(){
   if (!j.info) throw new Error('jamais vu');
   if (j.age != null && j.age < 40) gotFrame(j.info.frame);
   if (Date.now() - lastCmd < 5000 && info) return;   // l'état du relais ne montre pas encore nos derniers réglages
+  if (info && j.info.build !== info.build) pagesCheck();   // la carte vient de changer de version
   if (demo) { leaveDemo(); info = null; render(j.info); checkLatest(); }
   else render(j.info);
   const fresh = j.age != null && j.age < 40;
@@ -720,8 +721,9 @@ async function pagesCheck(){
     }
   } catch(e) {}
 }
-pagesCheck(); setInterval(pagesCheck, 60000);
+pagesCheck(); setInterval(pagesCheck, 20000);   // toutes les 20 s
 document.addEventListener('visibilitychange', () => { if (!document.hidden) pagesCheck(); });
+addEventListener('pageshow', pagesCheck); addEventListener('focus', pagesCheck);
 refresh().then(checkLatest);
 // toutes les 10 s, ou toutes les 4 s tant qu'on cherche le PixBleep
 (function loop(){ setTimeout(() => refresh().finally(loop), REMOTE ? 1500 : demo && !PURE_DEMO ? 4000 : 10000); })();
