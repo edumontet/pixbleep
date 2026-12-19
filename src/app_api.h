@@ -165,9 +165,16 @@ void rowPaint(int only) {          // only = -1 : toutes les rangées
   fbFlush();
 }
 
-void testOff() { testIdx = -1; rowStep = -1; strip.ClearTo(RgbColor(0)); strip.Show(); }
+// Test « toutes les LED » : tout le ruban (100 LED, y compris celles hors grille) pendant N s.
+uint32_t allUntil = 0;
+
+void testOff() { allUntil = 0; testIdx = -1; rowStep = -1; strip.ClearTo(RgbColor(0)); strip.Show(); }
 
 bool testLoop() {
+  if (allUntil) {
+    if ((int32_t)(millis() - allUntil) >= 0) { testOff(); return false; }
+    return true;
+  }
   if (rowStep >= 0) {
     uint32_t wait = rowStep == 0 ? rowMs * 2 : rowMs;   // la vue « toutes » reste plus longtemps
     if (rowLast && millis() - rowLast < wait) return true;
@@ -193,12 +200,21 @@ bool testLoop() {
 
 void handleAppTest() {
   if (server.hasArg("stop")) testOff();
+  else if (server.arg("type") == "all") {
+    testIdx = -1; rowStep = -1;
+    uint32_t ms = constrain(server.hasArg("ms") ? server.arg("ms").toInt() : 3000, 1000, 10000);
+    // blanc doux : ~1,4 A pour 100 LED, sous la limite de l'alimentation
+    strip.ClearTo(RgbColor(0));
+    for (int i = 0; i < cfg.leds; i++) strip.SetPixelColor(i, RgbColor(60, 60, 60));
+    strip.Show();
+    allUntil = millis() + ms; if (!allUntil) allUntil = 1;
+  }
   else if (server.arg("type") == "rows") {
-    testIdx = -1;
+    testIdx = -1; allUntil = 0;
     rowMs = constrain(server.hasArg("ms") ? server.arg("ms").toInt() : 1000, 200, 5000);
     rowStep = 0; rowLoops = 0; rowLast = 0;
   } else {
-    rowStep = -1;
+    rowStep = -1; allUntil = 0;
     testCount = constrain(server.hasArg("n") ? server.arg("n").toInt() : 100, 1, MAXLEDS);
     testMs = constrain(server.hasArg("ms") ? server.arg("ms").toInt() : 120, 0, 2000);
     testIdx = 0; testLoops = 0; testLast = 0;

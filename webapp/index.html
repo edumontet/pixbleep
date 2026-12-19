@@ -133,6 +133,10 @@ canvas{width:100%;display:block;image-rendering:auto}
     <p class="mut" style="margin:0 0 6px">Allume les LED une par une, dans l'ordre du ruban (3 tours), pour vérifier le câblage.</p>
     <label>Vitesse : <span id="tmsv">120 ms par LED</span></label><input type="range" id="tms" min="0" max="300" value="120">
     <div class="row"><button class="sec" id="tstart">Lancer le test</button><button class="sec" id="tstop">Arrêter</button></div>
+    <h2 style="margin-top:16px">Toutes les LED</h2>
+    <p class="mut" style="margin:0 0 6px">Allume toutes les LED du ruban en même temps (y compris les 2 hors de la grille).</p>
+    <label>Durée : <span id="amsv">3</span> s</label><input type="range" id="ams" min="1" max="10" value="3">
+    <div class="row"><button class="sec" id="astart">Tout allumer</button><button class="sec" id="astop">Éteindre</button></div>
     <h2 style="margin-top:16px">Test des rangées</h2>
     <p class="mut" style="margin:0 0 6px">Allume les 7 rangées ensemble (une couleur par rangée), puis rangée par rangée de la 1<sup>re</sup> (en haut) à la 7<sup>e</sup>, sur toute la ligne (2 tours). L'aperçu en haut montre ce que vous devez voir.</p>
     <label>Durée par rangée : <span id="rmsv">1</span> s</label><input type="range" id="rms" min="3" max="30" value="10">
@@ -560,7 +564,10 @@ function rowFrame(only){ return Array.from({length:W}, () => Array.from({length:
 function rowSim(ms){                       // même séquence que le PixBleep, sur l'aperçu
   rowT = {t0: performance.now(), ms};
 }
+let allT = null;
 function rowSimFrame(t){
+  if (allT) { if (t < allT) { $('mode').textContent = 'Test : toutes les LED'; return Array.from({length:W}, () => Array(H).fill('#e5e7eb')); }
+              allT = null; $('mode').textContent = "Ce qu'affiche votre PixBleep"; }
   if (!rowT) return null;
   const ms = rowT.ms, cycle = ms * (H + 2), e = t - rowT.t0;
   if (e >= cycle * 2) { rowT = null; $('mode').textContent = "Ce qu'affiche votre PixBleep"; return null; }
@@ -570,8 +577,12 @@ function rowSimFrame(t){
   $('mode').textContent = `Test : rangée ${y + 1} sur 7`;
   return rowFrame(y);
 }
+$('ams').oninput = e => $('amsv').textContent = e.target.value;
+$('astart').onclick = async () => { const ms = $('ams').value * 1000; rowT = null; allT = performance.now() + ms;
+  await post('/api/test', {type:'all', ms}); toast(demo ? 'Test simulé sur l\'aperçu' : 'Toutes les LED allumées'); };
+$('astop').onclick = async () => { allT = null; $('mode').textContent = "Ce qu'affiche votre PixBleep"; await post('/api/test', {stop:1}); };
 $('rms').oninput = e => $('rmsv').textContent = (e.target.value / 10).toLocaleString('fr-FR');
-$('rstart').onclick = async () => { const ms = $('rms').value * 100; rowSim(ms);
+$('rstart').onclick = async () => { const ms = $('rms').value * 100; allT = null; rowSim(ms);
   await post('/api/test', {type:'rows', ms}); toast(demo ? 'Test simulé sur l\'aperçu' : 'Test des rangées lancé : regardez la guirlande'); };
 $('rstop').onclick = async () => { rowT = null; $('mode').textContent = "Ce qu'affiche votre PixBleep"; await post('/api/test', {stop:1}); toast('Test arrêté'); };
 refresh().then(checkLatest);
