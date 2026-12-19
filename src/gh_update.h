@@ -98,10 +98,34 @@ bool updRun() {
   updPrepareTls(*tls, upd.binUrl);
   ESPhttpUpdate.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   ESPhttpUpdate.rebootOnUpdate(true);
+  ESPhttpUpdate.onProgress([](int cur, int total) { bootProgress(total > 0 ? (int)((int64_t)cur * 100 / total) : 0); });
   t_httpUpdate_return r = ESPhttpUpdate.update(*tls, upd.binUrl);
   if (r == HTTP_UPDATE_FAILED) { updSaveError("échec de l'installation : " + ESPhttpUpdate.getLastErrorString() + memInfo()); return false; }
   if (r == HTTP_UPDATE_NO_UPDATES) { updSaveError("aucun fichier reçu"); return false; }
   return r == HTTP_UPDATE_OK;
+}
+
+// ---- Pendant le démarrage : quelque chose bouge sur les LED ----
+// Une comète cyan traverse la matrice tant qu'on attend le Wi-Fi / GitHub ;
+// pendant le téléchargement d'une mise à jour, la matrice se remplit en vert.
+uint32_t bootFrame = 0, bootLast = 0;
+void bootTick() {
+  if (millis() - bootLast < 60) return;
+  bootLast = millis();
+  fbClear();
+  int n = cfg.w + 6, p = bootFrame++ % n;
+  for (int k = 0; k < 5; k++) {
+    int x = p - k; if (x < 0 || x >= cfg.w) continue;
+    uint8_t v = 255 >> k;
+    for (int y = cfg.h / 2 - 1; y <= cfg.h / 2 + 1; y++) fbSet(x, y, 0, (uint16_t)v * 190 / 255, v);
+  }
+  fbFlush();
+}
+void bootProgress(int pct) {
+  fbClear();
+  int n = cfg.w * cfg.h * constrain(pct, 0, 100) / 100;
+  for (int i = 0; i < n; i++) fbSet(i % cfg.w, i / cfg.w, 40, 220, 90);
+  fbFlush();
 }
 
 // Redémarre pour vérifier / installer au démarrage, mémoire encore libre.
@@ -142,10 +166,11 @@ void updBoot() {
   WiFi.mode(WIFI_STA);
   WiFi.begin();                                     // identifiants enregistrés
   uint32_t t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 12000) delay(100);
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 12000) { bootTick(); delay(20); }
   if (WiFi.status() != WL_CONNECTED) return;
   File c = LittleFS.open("/update.checking", "w"); if (c) { c.print("1"); c.close(); }
   Serial.printf("Vérification des mises à jour%s\n", memInfo().c_str());
+  bootTick();
   bool avail = updCheck();
   if (avail && (forced || upd.latestBuild != upd.failedBuild)) {
     LittleFS.remove("/update.checking");

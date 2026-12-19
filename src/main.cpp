@@ -730,12 +730,12 @@ void setup() {
     char k[25]; snprintf(k, sizeof(k), "%08x%08x%08x", ESP.random(), ESP.random(), ESP.random());
     cfg.rkey = k; saveConfig();
   }
-  updBoot();      // mise à jour GitHub, tant que la mémoire est libre
-  loadMessages();
-
-  strip.Begin();
+  strip.Begin();   // tout de suite : animation d'attente pendant le démarrage (petit tampon)
   strip.ClearTo(RgbColor(0));
   strip.Show();
+  bootTick();
+  updBoot();      // mise à jour GitHub, tant que la mémoire est libre
+  loadMessages();
 
   WiFi.hostname(cfg.hostname.c_str());
   WiFi.mode(WIFI_STA);
